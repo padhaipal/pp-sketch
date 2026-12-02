@@ -174,8 +174,12 @@ export interface LlmGenerateQuestionResult {
    */
   judge?: GateObservability;
   solvability?: GateObservability;
-  /** Passage-quality gate counters + true-vote tally (absent = never ran). */
-  quality?: GateObservability & { true_votes?: number };
+  /**
+   * Passage-quality gate counters + true-vote tally (absent = never ran).
+   * `runs` (every raw gate reply, issue order) is attached only on an
+   * 'unverified' rejection, where no DB row archives them.
+   */
+  quality?: GateObservability & { true_votes?: number; runs?: string[] };
   /**
    * Plain-language account of why a 'discarded' question failed its gate
    * (explainGateFailure) — what the check tests, the tally, and for the

@@ -134,6 +134,9 @@ async function singleCall(
         ...(request.max_tokens !== undefined
           ? { max_tokens: request.max_tokens }
           : {}),
+        ...(request.response_format !== undefined
+          ? { response_format: request.response_format }
+          : {}),
         // Always specified — scaled from the caller's ratio to this
         // provider's range — unless the model refuses the field
         // (config.omitTemperature). extraBody still wins (provider quirks

@@ -2989,10 +2989,10 @@ function gateStub(opts: {
           result: {
             text:
               quality === 'pass'
-                ? 'true'
+                ? '{"verdict":true}'
                 : quality === 'fail'
-                  ? 'false'
-                  : 'True', // strictness violation → unparseable
+                  ? '{"verdict":false}'
+                  : 'True', // not a JSON object → unparseable
             model: 'sarvam-105b',
             prompt_tokens: 1,
             completion_tokens: 1,
@@ -3515,7 +3515,7 @@ describe('createLlmGeneratedMedia', () => {
       version: 1,
       verdict: 'fail',
       true_votes: 0,
-      runs: Array(5).fill('false'),
+      runs: Array(5).fill('{"verdict":false}'),
     });
     const question = saved.find(
       (e) => (e.media_details as { role?: string })?.role === 'question',
@@ -3551,7 +3551,7 @@ describe('createLlmGeneratedMedia', () => {
       version: 1,
       verdict: 'pass',
       true_votes: 5,
-      runs: Array(5).fill('true'),
+      runs: Array(5).fill('{"verdict":true}'),
     });
   });
 

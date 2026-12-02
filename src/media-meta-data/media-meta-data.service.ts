@@ -1250,6 +1250,12 @@ export class MediaMetaDataService {
       call_failures: qualityVerdict.call_failures,
       unparseable: qualityVerdict.unparseable,
     };
+    // One Loki line per verdict with every raw reply, so a run of
+    // rejections can be diagnosed from Grafana (`|= "passage-quality"`)
+    // without DB access — the 'unverified' path stores no row.
+    const qualityLine = `${provenance.logPrefix}: passage-quality ${qualityVerdict.status} (level ${level}; ${qualityVerdict.valid_runs}/${QUALITY_REQUIRED_VALID} valid of ${qualityVerdict.total_calls} ${GATE_JUDGE_MODEL} calls, ${qualityVerdict.unparseable} unparseable, ${qualityVerdict.call_failures} failed${qualityVerdict.true_votes !== undefined ? `, ${qualityVerdict.true_votes} true` : ''}) runs=${JSON.stringify(qualityVerdict.runs)}`;
+    if (qualityVerdict.status === 'passed') this.logger.log(qualityLine);
+    else this.logger.warn(qualityLine);
     if (qualityVerdict.status === 'unverified') {
       const reason = `passage-quality unverified: ${qualityVerdict.valid_runs}/${QUALITY_REQUIRED_VALID} valid after ${qualityVerdict.total_calls} ${GATE_JUDGE_MODEL} calls (${qualityVerdict.call_failures} call failures, ${qualityVerdict.unparseable} unparseable) — retry`;
       return {
@@ -1257,7 +1263,11 @@ export class MediaMetaDataService {
         reason,
         retriable: true,
         level,
-        question: { status: 'unverified', reason, quality: qualityReport },
+        question: {
+          status: 'unverified',
+          reason,
+          quality: { ...qualityReport, runs: qualityVerdict.runs },
+        },
       };
     }
     const qualityFailed = qualityVerdict.status === 'failed_quality';
