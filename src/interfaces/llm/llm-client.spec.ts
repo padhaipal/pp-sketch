@@ -168,6 +168,33 @@ describe('callChatCompletions', () => {
     expect(body.temperature).toBeCloseTo(1.6); // 0.8 × 2
   });
 
+  it('passes response_format through verbatim and omits it when unset', async () => {
+    const fetchMock = jest.fn().mockResolvedValue(okResponse());
+    global.fetch = fetchMock;
+    const response_format = {
+      type: 'json_schema' as const,
+      json_schema: {
+        name: 'verdict',
+        strict: true,
+        schema: {
+          type: 'object',
+          properties: { verdict: { type: 'boolean' } },
+        },
+      },
+    };
+    await callChatCompletions(config, { ...request, response_format }, fast);
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const body = JSON.parse(init.body as string) as Record<string, unknown>;
+    expect(body.response_format).toEqual(response_format);
+
+    fetchMock.mockResolvedValue(okResponse());
+    await callChatCompletions(config, request, fast);
+    const [, plain] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(JSON.parse(plain.body as string)).not.toHaveProperty(
+      'response_format',
+    );
+  });
+
   it('an empty completion says why: finish reason, tokens spent, refusal, what the message carried', async () => {
     const fetchMock = jest.fn().mockResolvedValue(
       fakeResponse({

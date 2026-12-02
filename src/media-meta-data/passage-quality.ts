@@ -3,11 +3,17 @@
  *
  * Runs BEFORE the passage-judge gate (cheapest first: judges the passage
  * TEXT alone — no question, options, or explanations). The gate model reads
- * the passage above a fixed scoring rubric and must answer with the exact
- * word 'true' (per the rubric's pass rule) or 'false'. A run is VALID only when the trimmed
- * response is exactly one of those two words — 'True', 'TRUE', '"true"',
- * '{true}' and every other variation count as unparseable, per the rubric's
- * own strictness clause.
+ * the passage above a fixed scoring rubric and answers with a JSON object
+ * (QUALITY_SCHEMA, requested through structured output so the decoder
+ * cannot emit anything else): the rubric's scores first, then `verdict`.
+ * A run is VALID only when the reply parses as a JSON object carrying a
+ * `verdict`; the verdict VALUE is read leniently (boolean, or the word
+ * true/false in any case or quoting) but the JSON structure is not.
+ *
+ * History: v1–v3 (2026-08) asked for the bare word true/false under a
+ * 10-token cap with an exact-match parser; sarvam-105b's 2026-11-22 weight
+ * swap made the model prefix its answer with scoring, so 7 of 8 calls came
+ * back unparseable and every long passage was rejected 'unverified'.
  *
  * Collect QUALITY_REQUIRED_VALID (5) valid runs over at most
  * QUALITY_MAX_CALLS (8); PASS = ≥ QUALITY_PASS_MIN_TRUE (3) of the 5 are
@@ -18,7 +24,11 @@
  */
 import { SpanStatusCode } from '@opentelemetry/api';
 import { tracer } from '../otel/otel';
-import type { LlmBatchOptions, LlmRequest } from '../interfaces/llm/llm.dto';
+import type {
+  LlmBatchOptions,
+  LlmRequest,
+  LlmResponseFormat,
+} from '../interfaces/llm/llm.dto';
 import {
   GATE_JUDGE_MODEL,
   GateBatchRunner,
@@ -36,29 +46,31 @@ export const QUALITY_PASS_MIN_TRUE = 3;
 
 // The exact rubric — the passage text is prepended above it, nothing else.
 export const QUALITY_PROMPT = `You are evaluating a short passage intended for children aged 8–10.
+Answer by filling every field of the required JSON object. Do not write anything outside it.
 
-FIRST STEP: Count the total number of words in the passage.
+FIRST STEP: Count the total number of words in the passage (word_count).
 
 IF THE PASSAGE IS 50 WORDS OR LESS:
-• Do not evaluate literary quality, educational value, questions, or distractors.
+• Do not evaluate literary quality or educational value.
 • Check only language accuracy.
-• If there are any clear spelling or grammar errors, return false.
-• If there are no spelling or grammar errors, return true.
+• If there are any clear spelling or grammar errors, verdict is false.
+• If there are no spelling or grammar errors, verdict is true.
+• Set spelling_grammar_errors to the number of errors and every other score to 0.
 
 IF THE PASSAGE IS MORE THAN 50 WORDS:
 Evaluate the passage using the criteria below.
 
-1. Language accuracy
+1. Language accuracy (spelling_grammar_errors)
 • Count clear spelling and grammar errors.
 • Deduct 1 point for each clear error.
 
-2. Naturalness of language
+2. Naturalness of language (naturalness)
 Score:
 0 = unnatural, translated-sounding, or awkward
 1 = understandable but some sentences feel forced
 2 = smooth, child-friendly, and natural
 
-3. Readability
+3. Readability (readability)
 Consider vocabulary, sentence length, sentence structure, and cognitive load.
 
 Score:
@@ -66,59 +78,91 @@ Score:
 1 = acceptable but occasionally difficult
 2 = appropriate for independent reading by 8–10 year olds
 
-4. Narrative quality (only if the passage is a story/narrative)
+4. Narrative quality (narrative_or_value_score, only if the passage is a story/narrative)
 
 Score:
 0 = boring, confusing, unrealistic, has no clear problem or resolution
 1 = has a basic story but limited interest, weak conflict, or predictable ending
 2 = engaging plot with clear characters, meaningful conflict, curiosity/suspense, and satisfying resolution
 
-A narrative MUST FAIL if:
+A narrative has a fatal flaw (fatal_narrative_flaw = true) and MUST FAIL if:
 • the sequence of events is confusing
 • the problem/conflict feels artificial or unnecessary
 • the ending does not resolve the problem
 • characters behave in ways children would find unrealistic
 • the reader has no reason to care about what happens
 
-5. Educational/value quality (only if the passage is expository/informational)
+5. Educational/value quality (narrative_or_value_score, only if the passage is expository/informational)
 
 Score:
 0 = only obvious facts, no meaningful idea or connection
 1 = useful information or relatable idea
 2 = highly engaging, meaningful, or thought-provoking
 
-Decide whether the passage is narrative or expository.
+Decide whether the passage is narrative or expository (passage_type).
 Only score criterion 4 OR criterion 5, never both.
-
-6. Question quality (only if questions are provided)
-
-Score:
-0 = irrelevant, confusing, or only tests copying
-1 = relevant and checks understanding
-2 = encourages thinking or application
-
-7. Distractor quality (only if multiple-choice questions are provided)
-
-Score:
-0 = obviously wrong options
-1 = some plausible options
-2 = all options are plausible and require thinking
 
 PASS RULE FOR PASSAGES OVER 50 WORDS:
 
-Return true only if ALL conditions are met:
-• Total score is at least 9 points
+total_score = naturalness + readability + narrative_or_value_score − spelling_grammar_errors.
+
+verdict is true only if ALL conditions are met:
+• total_score is at least 5 points
 • Language accuracy has no serious errors
 • Narrative quality is at least 1 for narratives
 • Educational/value quality is at least 1 for expository passages
 • No fatal narrative flaws are present
 
-Otherwise return false.
+Otherwise verdict is false.`;
 
-Return ONLY:
-true
-or
-false`;
+/**
+ * Structured-output schema the gate model must fill. Field order is the
+ * rubric's order so the model commits its scores BEFORE the verdict (the
+ * JSON is its working). Score ranges are enums rather than minimum/maximum
+ * because strict-mode decoders commonly reject numeric bounds.
+ */
+export const QUALITY_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: [
+    'word_count',
+    'passage_type',
+    'spelling_grammar_errors',
+    'naturalness',
+    'readability',
+    'narrative_or_value_score',
+    'fatal_narrative_flaw',
+    'total_score',
+    'verdict',
+  ],
+  properties: {
+    word_count: { type: 'integer' },
+    passage_type: { type: 'string', enum: ['narrative', 'expository'] },
+    spelling_grammar_errors: { type: 'integer' },
+    naturalness: { type: 'integer', enum: [0, 1, 2] },
+    readability: { type: 'integer', enum: [0, 1, 2] },
+    narrative_or_value_score: { type: 'integer', enum: [0, 1, 2] },
+    fatal_narrative_flaw: { type: 'boolean' },
+    total_score: { type: 'integer' },
+    verdict: { type: 'boolean' },
+  },
+} as const;
+
+export const QUALITY_RESPONSE_FORMAT: LlmResponseFormat = {
+  type: 'json_schema',
+  json_schema: {
+    name: 'passage_quality',
+    strict: true,
+    schema: QUALITY_SCHEMA as unknown as Record<string, unknown>,
+  },
+};
+
+/**
+ * Completion budget. The JSON object is ~60–90 tokens; the headroom keeps
+ * a `length` finish (truncated, unparseable JSON) from ever being the
+ * reason a run is lost.
+ */
+export const QUALITY_MAX_TOKENS = 200;
 
 export type PassageQualityBatchRunner = GateBatchRunner;
 
@@ -134,19 +178,37 @@ export interface PassageQualityVerdict extends GateRunStats {
   runs: string[];
 }
 
-/** Exactly 'true' or 'false' after trim; anything else is unparseable. */
+/**
+ * A valid run is a JSON object with a `verdict`. The structure is strict
+ * (no JSON → unparseable; so is truncated JSON, an array, or a missing
+ * verdict); the verdict value is lenient: a boolean, or the word true/false
+ * in any case, optionally quoted or followed by a full stop.
+ */
 export function parseQualityAnswer(text: string): boolean | null {
-  const trimmed = text.trim();
-  if (trimmed === 'true') return true;
-  if (trimmed === 'false') return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return null;
+  }
+  const verdict = (parsed as Record<string, unknown>).verdict;
+  if (typeof verdict === 'boolean') return verdict;
+  if (typeof verdict === 'string') {
+    const match = /^\s*["']?(true|false)["']?\.?\s*$/i.exec(verdict);
+    if (match) return match[1].toLowerCase() === 'true';
+  }
   return null;
 }
 
 function buildRequest(passageText: string): LlmRequest {
   return {
     model: GATE_JUDGE_MODEL,
-    max_tokens: 10,
+    max_tokens: QUALITY_MAX_TOKENS,
     temperatureRatio: GATE_TEMPERATURE_RATIO,
+    response_format: QUALITY_RESPONSE_FORMAT,
     messages: [
       { role: 'user', content: `${passageText}\n\n${QUALITY_PROMPT}` },
     ],
@@ -161,7 +223,7 @@ export async function runPassageQuality(
   return tracer.startActiveSpan('llm.passage_quality', async (span) => {
     try {
       // Same sequential deficit-sized collection as gate-shared's
-      // collectValidRuns, but with the true/false parser (that helper is
+      // collectValidRuns, but with the JSON-verdict parser (that helper is
       // hard-wired to option letters).
       const votes: boolean[] = [];
       const runs: string[] = [];

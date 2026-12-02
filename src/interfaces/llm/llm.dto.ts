@@ -69,6 +69,23 @@ export interface LlmRequest {
    * DEFAULT_TEMPERATURE_RATIO; the wire request ALWAYS carries a temperature.
    */
   temperatureRatio?: number;
+  /**
+   * OpenAI-style structured-output request, passed through verbatim when
+   * set (`{type:'json_schema', json_schema:{name, schema, strict}}`). Only
+   * the passage-quality gate sets it; every other caller leaves it
+   * undefined and the wire request is unchanged.
+   */
+  response_format?: LlmResponseFormat;
+}
+
+export interface LlmResponseFormat {
+  type: 'json_schema';
+  json_schema: {
+    name: string;
+    schema: Record<string, unknown>;
+    strict?: boolean;
+    description?: string;
+  };
 }
 
 export interface LlmResult {
