@@ -10,6 +10,7 @@ import {
   persistAndTranscribeAudio,
   sendAudioOnlyRedirect,
   sendFallbackAndHandle,
+  sendStidOrFallbackText,
   shuffled,
 } from './inbound.utils';
 import type { MessageJobDto } from './wabot-inbound.dto';
@@ -703,5 +704,113 @@ describe('formatFlowQuestion', () => {
         delete process.env.WHATSAPP_COMPREHENSION_FLOW_ID;
       else process.env.WHATSAPP_COMPREHENSION_FLOW_ID = prevId;
     }
+  });
+});
+
+describe('sendStidOrFallbackText', () => {
+  function setup(media: Record<string, unknown> = {}) {
+    const mediaMetaDataService = {
+      findMediaByStateTransitionId: jest.fn().mockResolvedValue(media),
+    };
+    const wabotOutbound = {
+      sendMessage: jest
+        .fn()
+        .mockResolvedValue({ status: 200, body: { delivered: true } }),
+    };
+    const outboundMessages = {
+      recordSent: jest.fn().mockResolvedValue(undefined),
+    };
+    const run = () =>
+      sendStidOrFallbackText(
+        mediaMetaDataService as any,
+        wabotOutbound as any,
+        outboundMessages as any,
+        {
+          user: USER,
+          payload: textPayload(),
+          ctx: CTX,
+          stateTransitionId: 'mute-active',
+          fallbackText: 'fallback copy',
+        },
+      );
+    return { mediaMetaDataService, wabotOutbound, outboundMessages, run };
+  }
+
+  it('sends the fallback text when nothing is seeded for the stid, and writes no audit row', async () => {
+    const t = setup();
+    await t.run();
+    expect(
+      t.mediaMetaDataService.findMediaByStateTransitionId,
+    ).toHaveBeenCalledWith('mute-active');
+    expect(t.wabotOutbound.sendMessage).toHaveBeenCalledWith({
+      user_external_id: '+910000000001',
+      wamid: 'wamid-text-1',
+      media: [{ type: 'text', body: 'fallback copy' }],
+      otel_carrier: { from: 'ctx' },
+    });
+    expect(t.outboundMessages.recordSent).not.toHaveBeenCalled();
+  });
+
+  it('sends the seeded media (and not the fallback), audited with no user message', async () => {
+    const t = setup({
+      video: {
+        id: 'mute-video',
+        wa_media_url: 'https://wa/mute.mp4',
+        media_details: { mime_type: 'video/mp4' },
+      },
+      text: { id: 'mute-text', text: 'बाद में मिलते हैं' },
+    });
+    await t.run();
+    expect(t.wabotOutbound.sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        media: [
+          { type: 'video', url: 'https://wa/mute.mp4', mime_type: 'video/mp4' },
+          { type: 'text', body: 'बाद में मिलते हैं' },
+        ],
+      }),
+    );
+    expect(t.outboundMessages.recordSent).toHaveBeenCalledWith({
+      user_id: 'user-1',
+      user_message_id: null,
+      trigger: 'field-device-trigger',
+      items: [
+        { media_metadata_id: 'mute-video', state_transition_id: 'mute-active' },
+        { media_metadata_id: 'mute-text', state_transition_id: 'mute-active' },
+      ],
+    });
+  });
+
+  it.each([400, 503])(
+    'writes no audit row when wabot answers %i',
+    async (status) => {
+      const t = setup({ text: { id: 'mute-text', text: 'x' } });
+      const { error, warn } = spyLogger();
+      t.wabotOutbound.sendMessage.mockResolvedValue({ status, body: {} });
+      await t.run();
+      expect(t.outboundMessages.recordSent).not.toHaveBeenCalled();
+      error.mockRestore();
+      warn.mockRestore();
+    },
+  );
+
+  it('swallows a send failure with a warn (like the audio-only redirect)', async () => {
+    const t = setup();
+    const { error, warn } = spyLogger();
+    t.wabotOutbound.sendMessage.mockRejectedValue(new Error('wabot down'));
+    await expect(t.run()).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(
+      'Failed to send mute-active reply: wabot down',
+    );
+    error.mockRestore();
+    warn.mockRestore();
+  });
+
+  it('lets a media lookup failure propagate (the job retries)', async () => {
+    const t = setup();
+    t.mediaMetaDataService.findMediaByStateTransitionId.mockRejectedValue(
+      new Error('db down'),
+    );
+    await expect(t.run()).rejects.toThrow('db down');
+    expect(t.wabotOutbound.sendMessage).not.toHaveBeenCalled();
   });
 });

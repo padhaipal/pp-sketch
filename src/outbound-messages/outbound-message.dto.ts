@@ -9,6 +9,9 @@ export const OUTBOUND_TRIGGERS = [
   'evening-reminder',
   'hail-mary',
   'morning-update',
+  // Field-device trigger phrases: the timer-set / mute-active replies and
+  // the lesson a levelN trigger starts.
+  'field-device-trigger',
   'other',
 ] as const;
 export type OutboundTrigger = (typeof OUTBOUND_TRIGGERS)[number];

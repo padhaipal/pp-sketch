@@ -3174,3 +3174,115 @@ describe('LiteracyLessonService.processAnswer — comprehension answers', () => 
     ).rejects.toThrow('mutually exclusive');
   });
 });
+
+// ─── forced_level — the field-device `levelN` trigger (2026-12) ──────────────
+
+describe('LiteracyLessonService.processAnswer — forced_level', () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+    delete process.env.MAX_LESSON_LEVEL_CAP;
+  });
+
+  it('starts a fresh lesson at exactly that level — no ratchet, no one-step clamp', async () => {
+    // Previous level 3: without forcing, the next lesson could only be 2–4.
+    const { svc, dsQuery } = freshStart(
+      freshRow({ recent_words: ['कमल'], prev_level: 3 }),
+    );
+    await svc.processAnswer({ user, user_message_id: 'mm-1', forced_level: 6 });
+    expect(insertParamsOf(dsQuery)[6]).toBe(6);
+    const calls = mockSpanSetAttribute.mock.calls;
+    expect(calls).toContainEqual(['pp.lesson.path', 'forced-level']);
+    expect(calls).toContainEqual(['pp.lesson.forced_level', 6]);
+    expect(calls).toContainEqual(['pp.lesson.aser.placement_level', 6]);
+  });
+
+  it('works on an account with no history at all (the state right after a wipe)', async () => {
+    const { svc, dsQuery } = freshStart(freshRow());
+    await svc.processAnswer({ user, user_message_id: 'mm-1', forced_level: 4 });
+    expect(insertParamsOf(dsQuery)[6]).toBe(4);
+  });
+
+  it('abandons a lesson in flight rather than continuing it', async () => {
+    const repo = makeRepo();
+    // 5 s old, not done: an ordinary turn would rehydrate this lesson (and,
+    // with no transcript, throw).
+    repo.findOne.mockResolvedValue({
+      created_at: new Date(Date.now() - 5_000),
+      level: 3,
+      snapshot: {
+        status: 'active',
+        context: { word: 'कमल', stateTransitionId: 'कमल-start-word-initial' },
+      },
+    });
+    mockActorGetSnapshot.mockReturnValue(happySnapshot());
+    const dsQuery = routedDsQuery(freshRow({ prev_level: 3 }));
+    const { svc } = makeService({ repo, dsQuery });
+
+    const out = await svc.processAnswer({
+      user,
+      user_message_id: 'mm-1',
+      forced_level: 5,
+    });
+    expect(mockActorSend).not.toHaveBeenCalled();
+    expect(insertParamsOf(dsQuery)[6]).toBe(5);
+    // Never the "you took too long" stale-restart prompt.
+    expect(out.stateTransitionIds).toHaveLength(1);
+  });
+
+  it('never plans an ASER test for that start, even for a first lesson ever', async () => {
+    const repo = makeRepo();
+    repo.findOne.mockResolvedValue(null);
+    mockActorGetSnapshot.mockReturnValue(happySnapshot());
+    const dsQuery = routedDsQuery(freshRow());
+    const planFreshLesson = jest.fn();
+    const svc = new LiteracyLessonService(
+      repo as never,
+      { query: dsQuery, transaction: jest.fn() } as never,
+      {
+        gradeAndRecord: jest
+          .fn()
+          .mockResolvedValue({ scores: [], floored: [] }),
+      } as never,
+      { planFreshLesson } as never,
+    );
+    await svc.processAnswer({ user, user_message_id: 'mm-1', forced_level: 3 });
+    expect(planFreshLesson).not.toHaveBeenCalled();
+    expect(insertParamsOf(dsQuery)[6]).toBe(3);
+  });
+
+  it('still obeys the MAX_LESSON_LEVEL_CAP ops lever', async () => {
+    process.env.MAX_LESSON_LEVEL_CAP = '4';
+    const { svc, dsQuery } = freshStart(freshRow());
+    await svc.processAnswer({ user, user_message_id: 'mm-1', forced_level: 7 });
+    expect(insertParamsOf(dsQuery)[6]).toBe(4);
+  });
+
+  it.each([0, -1, 2.5, '5', Number.NaN])(
+    'rejects forced_level %p',
+    async (bad) => {
+      const { svc } = makeService({});
+      await expect(
+        svc.processAnswer({
+          user,
+          user_message_id: 'mm-1',
+          forced_level: bad as never,
+        }),
+      ).rejects.toThrow('forced_level must be a positive integer');
+    },
+  );
+
+  it.each([
+    ['transcripts', { transcripts: [{ id: 't1', text: 'कुछ' }] }],
+    ['comprehension_answer_id', { comprehension_answer_id: 'opt-1' }],
+  ])('cannot be combined with %s', async (_label, extra) => {
+    const { svc } = makeService({});
+    await expect(
+      svc.processAnswer({
+        user,
+        user_message_id: 'mm-1',
+        forced_level: 5,
+        ...(extra as object),
+      } as never),
+    ).rejects.toThrow('forced_level cannot be combined');
+  });
+});

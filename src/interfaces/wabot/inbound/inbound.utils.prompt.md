@@ -93,3 +93,12 @@ with `markdown: true` on its question since 2026-09) and, for the read-first
 variants) is published and its id is in `WHATSAPP_COMPREHENSION_FLOW_ID`;
 before that the mcq asset would show the asterisks literally, so the
 question is sent as plain "Q: …".
+
+
+## 2026-12: `sendStidOrFallbackText`
+
+Replies with the media seeded for a stid, or with `fallbackText` when
+nothing is seeded — something is always sent, so wabot's 20 s timeout
+fallback never fires. On a 2xx with entity-backed items it records them with
+`user_message_id: null`, trigger `field-device-trigger`. Send failures are
+warn-logged and swallowed; a media lookup failure propagates.

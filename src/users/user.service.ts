@@ -26,6 +26,7 @@ import {
   CreateUserOptions,
   CreateStaffOptions,
   STAFF_ROLES,
+  CONSOLE_ROLES,
   UserRole,
   validateFindUserOptions,
   validateUpdateUserOptions,
@@ -486,7 +487,8 @@ export class UserService {
   // ─── Staff accounts (education officials) ─────────────────────────────
 
   // POST /users/staff-create. The caller has already normalised the phone and
-  // checked the geo entity (422). One INSERT: the id is generated here so
+  // checked the geo entity (422). `role` 'field_device' makes a field device
+  // instead (no geo entity, no role title). One INSERT: the id is generated here so
   // avatar_seed can equal it without a second write. Throws
   // ConflictException when the phone belongs to any user, any role.
   async createStaff(options: CreateStaffOptions): Promise<User> {
@@ -503,7 +505,7 @@ export class UserService {
       id,
       external_id: options.external_id,
       name: options.name,
-      role: 'education_official',
+      role: options.role ?? 'education_official',
       geo_entity_id: options.geo_entity_id,
       role_title: options.role_title,
       staff_notes: options.staff_notes ?? null,
@@ -548,7 +550,7 @@ export class UserService {
     );
   }
 
-  // GET /users/staff: every staff-role account (deactivated last), filtered
+  // GET /users/staff: every staff-role account and field device (deactivated last), filtered
   // by `q` over name, number (digits), role title, geo entity name and code;
   // paged. `students`: a teacher's referred students, an official's area's
   // students at the last nightly run.
@@ -593,14 +595,15 @@ export class UserService {
               OR ($3 <> '' AND u.external_id LIKE '%' || $3 || '%'))
        ORDER BY u.deleted_at IS NOT NULL, u.name NULLS LAST, u.created_at DESC
        OFFSET $4 LIMIT $5`,
-      [[...STAFF_ROLES], pattern, digits, offset, limit],
+      [[...CONSOLE_ROLES], pattern, digits, offset, limit],
     );
     const total = rows[0]?.total ?? 0;
     return { total, rows: rows.map(({ total: _t, ...r }) => r) };
   }
 
-  // GET /users/:id: one staff-role account (soft-deleted included) with its
-  // geo entity's name/type; null for any other role or unknown id.
+  // GET /users/:id: one console-managed account — staff or field device
+  // (soft-deleted included) — with its geo entity's name/type; null for any
+  // other role or unknown id.
   async getStaff(id: string): Promise<StaffLookupRow | null> {
     if (!isUuid(id)) return null;
     const rows: StaffLookupRow[] = await this.dataSource.query(
@@ -610,7 +613,7 @@ export class UserService {
        FROM users u
        LEFT JOIN geo_entity g ON g.id = u.geo_entity_id
        WHERE u.id = $1 AND u.role = ANY($2::text[])`,
-      [id, [...STAFF_ROLES]],
+      [id, [...CONSOLE_ROLES]],
     );
     return rows[0] ?? null;
   }

@@ -15,6 +15,7 @@ import { toLogId } from '../../../otel/pii';
 import { FindMediaByStateTransitionIdResult } from '../../../media-meta-data/media-meta-data.dto';
 import { AUDIO_ONLY_REQUEST_STATE_TRANSITION_ID } from '../../../literacy/literacy-lesson/literacy-lesson.machine';
 import { rearmHailMary } from '../../../notifier/hail-mary.processor';
+import { OutboundMessageService } from '../../../outbound-messages/outbound-message.service';
 import type { OutboundSentItem } from '../../../outbound-messages/outbound-message.dto';
 
 // Same logger context as the processor these helpers were lifted out of, so
@@ -262,6 +263,56 @@ export async function sendAudioOnlyRedirect(
     handleSendResult(result, 'audio-only');
   } catch (err) {
     logger.warn(`Failed to send audio-only message: ${(err as Error).message}`);
+  }
+}
+
+// Replies with the media seeded for `stateTransitionId`, or — while nothing
+// is seeded — with `fallbackText`. Something is ALWAYS sent: silence would
+// let wabot's 20 s timeout fallback reach the user. Used by the field-device
+// trigger replies (timer-set, mute-active), which have no user-message row,
+// so the audit rows carry user_message_id null. Send failures are logged and
+// swallowed, like the audio-only redirect.
+export async function sendStidOrFallbackText(
+  mediaMetaDataService: MediaMetaDataService,
+  wabotOutbound: WabotOutboundService,
+  outboundMessages: OutboundMessageService,
+  options: {
+    user: User;
+    payload: MessageJobDto;
+    ctx: Context;
+    stateTransitionId: string;
+    fallbackText: string;
+  },
+): Promise<void> {
+  const { user, payload, ctx, stateTransitionId, fallbackText } = options;
+  const media =
+    await mediaMetaDataService.findMediaByStateTransitionId(stateTransitionId);
+  const items: OutboundMediaItem[] = [];
+  const records: OutboundSentItem[] = [];
+  appendMediaItems(items, media, records, stateTransitionId);
+  if (items.length === 0) {
+    items.push({ type: 'text', body: fallbackText });
+  }
+  try {
+    const result = await wabotOutbound.sendMessage({
+      user_external_id: user.external_id,
+      wamid: payload.message.id,
+      media: items,
+      otel_carrier: injectCarrierFromContext(ctx),
+    });
+    handleSendResult(result, stateTransitionId);
+    if (result.status >= 200 && result.status < 300 && records.length > 0) {
+      await outboundMessages.recordSent({
+        user_id: user.id,
+        user_message_id: null,
+        trigger: 'field-device-trigger',
+        items: records,
+      });
+    }
+  } catch (err) {
+    logger.warn(
+      `Failed to send ${stateTransitionId} reply: ${(err as Error).message}`,
+    );
   }
 }
 

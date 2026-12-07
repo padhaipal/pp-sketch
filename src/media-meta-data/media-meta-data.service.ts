@@ -165,6 +165,10 @@ const DRILL_WORD_EXCLUDED_PREFIXES = new Set(['_', 'sentence']);
 // turn (and the row is created then anyway).
 const DRILL_WORD_CREATE_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000];
 const DRILL_WORD_CREATE_DEADLINE_MS = 20_000;
+// Parallel bucket deletes per batch in deleteUserInboundMedia. A field
+// device's rotation holds tens of voice notes; this keeps even a few hundred
+// well inside wabot's reply window.
+const USER_MEDIA_DELETE_CONCURRENCY = 20;
 
 @Injectable()
 export class MediaMetaDataService {
@@ -2358,6 +2362,88 @@ export class MediaMetaDataService {
       `deleteByStateTransitionId: rolled back ${deleted} rows for stid="${stateTransitionId}"`,
     );
     return { deleted };
+  }
+
+  /**
+   * HARD-deletes everything a user has sent the bot: their inbound WhatsApp
+   * rows (voice notes, texts, flow taps — source 'whatsapp'), each row's
+   * bucket object, and — via ON DELETE CASCADE (CascadeUserDeletes) — the
+   * transcripts, lesson states + snapshots, graded scores, onboarding rows
+   * and outbound audit rows hanging off them. Used by the field-device
+   * `levelN` trigger so one child's recordings never outlive the rotation
+   * to the next child.
+   *
+   * Scoped to source = 'whatsapp' on purpose: an account whose role was
+   * changed to field_device may own other media (dashboard-created content,
+   * rendered images) that must survive.
+   *
+   * Bucket first, rows second. If ANY bucket delete fails the rows are KEPT
+   * (outcome 's3_failed') so their s3_keys are not lost — the next call
+   * retries the lot (deleting an already-deleted object succeeds).
+   */
+  async deleteUserInboundMedia(userId: string): Promise<{
+    outcome: 'ok' | 'empty' | 's3_failed';
+    rows_deleted: number;
+    s3_objects: number;
+    s3_failed: number;
+  }> {
+    if (typeof userId !== 'string' || userId.length === 0) {
+      throw new BadRequestException('userId must be a non-empty string');
+    }
+
+    const keyRows: Array<{ s3_key: string }> = await this.dataSource.query(
+      `/* media:user-inbound-keys */
+       WITH RECURSIVE subtree AS (
+         SELECT id, s3_key FROM media_metadata
+         WHERE user_id = $1 AND source = 'whatsapp'
+         UNION
+         SELECT m.id, m.s3_key
+         FROM media_metadata m JOIN subtree s ON m.input_media_id = s.id
+       )
+       SELECT DISTINCT s3_key FROM subtree WHERE s3_key IS NOT NULL`,
+      [userId],
+    );
+    const keys = keyRows.map((r) => r.s3_key);
+
+    let s3Failed = 0;
+    for (let i = 0; i < keys.length; i += USER_MEDIA_DELETE_CONCURRENCY) {
+      const results = await Promise.allSettled(
+        keys
+          .slice(i, i + USER_MEDIA_DELETE_CONCURRENCY)
+          .map((key) => this.mediaBucket.delete(key)),
+      );
+      s3Failed += results.filter((r) => r.status === 'rejected').length;
+    }
+    if (s3Failed > 0) {
+      this.logger.error(
+        `deleteUserInboundMedia: ${String(s3Failed)}/${String(keys.length)} bucket deletes failed for user ${userId} — media rows kept for retry`,
+      );
+      return {
+        outcome: 's3_failed',
+        rows_deleted: 0,
+        s3_objects: keys.length - s3Failed,
+        s3_failed: s3Failed,
+      };
+    }
+
+    // TypeORM's pg driver answers a DELETE with [rows, rowCount], not rows.
+    const result: [unknown[], number] = await this.dataSource.query(
+      `/* media:user-inbound-delete */
+       DELETE FROM media_metadata
+       WHERE user_id = $1 AND source = 'whatsapp'
+       RETURNING id`,
+      [userId],
+    );
+    const rowsDeleted = Array.isArray(result?.[0]) ? result[0].length : 0;
+    this.logger.log(
+      `deleteUserInboundMedia: user ${userId} rows_deleted=${String(rowsDeleted)} s3_objects=${String(keys.length)}`,
+    );
+    return {
+      outcome: rowsDeleted === 0 && keys.length === 0 ? 'empty' : 'ok',
+      rows_deleted: rowsDeleted,
+      s3_objects: keys.length,
+      s3_failed: 0,
+    };
   }
 
   // Persists a rendered image (e.g. report card) as a media_metadata row,

@@ -367,3 +367,13 @@ MAX_LESSON_LEVEL, MAX_LESSON_LEVEL_CAP, forcedLevel and the ±1 clamp still
 apply afterwards. Span: `pp.lesson.level.open_turn_hold`. In the normal flow
 the done row is newest, so the decision is unchanged. Stops evidence being
 re-applied by the 7pm notifier, hail-mary and stale restarts (8 → 12 bug).
+
+
+## 2026-12: `forced_level` (field-device `levelN`)
+
+`processAnswer({ user, user_message_id, forced_level })` always starts a
+FRESH lesson (lesson path `forced-level`, never the stale-restart prompt),
+skips `aserService.planFreshLesson` entirely and passes the level to
+`selectNextString` as its `forcedLevel` — so the ratchet and one-step clamp
+are skipped while the floor, `MAX_LESSON_LEVEL` and `MAX_LESSON_LEVEL_CAP`
+clamps still apply. Span attribute `pp.lesson.forced_level`.

@@ -998,6 +998,109 @@ describe('UserController.staffCreate', () => {
     ).rejects.toThrow(UnprocessableEntityException);
     expect(createStaff).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['name', { external_id: '9876543210', geo_entity_id: geoId }],
+    [
+      'a blank name',
+      { name: '  ', external_id: '9876543210', geo_entity_id: geoId },
+    ],
+    ['geo_entity_id', { name: 'x', external_id: '9876543210' }],
+  ])(
+    '400s for staff without %s (optional in the DTO only for field devices)',
+    async (_label, body) => {
+      const { ctrl, createStaff, getById } = setup();
+      await expect(ctrl.staffCreate(body)).rejects.toThrow(BadRequestException);
+      expect(createStaff).not.toHaveBeenCalled();
+      expect(getById).not.toHaveBeenCalled();
+    },
+  );
+
+  describe('role field_device', () => {
+    function setupDevice() {
+      const createStaff = jest.fn().mockImplementation((o) =>
+        Promise.resolve({
+          id: 'u-dev',
+          external_id: o.external_id,
+          name: o.name,
+          role: o.role,
+          role_title: o.role_title,
+          staff_notes: o.staff_notes,
+          deleted_at: null,
+        }),
+      );
+      const getById = jest.fn();
+      const ctrl = makeController({
+        userSvc: { createStaff },
+        geoSvc: { getById },
+      });
+      return { ctrl, createStaff, getById };
+    }
+
+    it('needs only the number: no geo lookup, no role title, name defaults to "Field device <last 4>"', async () => {
+      const { ctrl, createStaff, getById } = setupDevice();
+      const out = await ctrl.staffCreate({
+        role: 'field_device',
+        external_id: '98765-43210',
+      });
+      expect(getById).not.toHaveBeenCalled();
+      expect(createStaff).toHaveBeenCalledWith({
+        role: 'field_device',
+        name: 'Field device 3210',
+        external_id: '919876543210',
+        geo_entity_id: null,
+        role_title: null,
+        staff_notes: null,
+      });
+      expect(out.user).toEqual(
+        expect.objectContaining({
+          id: 'u-dev',
+          role: 'field_device',
+          name: 'Field device 3210',
+          geo_entity_id: null,
+          geo_entity_name: null,
+          geo_entity_type: null,
+          role_title: null,
+        }),
+      );
+    });
+
+    it('keeps an explicit name and trimmed notes', async () => {
+      const { ctrl, createStaff } = setupDevice();
+      await ctrl.staffCreate({
+        role: 'field_device',
+        name: ' Phone A ',
+        external_id: '9876543210',
+        staff_notes: ' blue case ',
+      });
+      expect(createStaff).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'Phone A', staff_notes: 'blue case' }),
+      );
+    });
+
+    it.each([
+      ['a geo entity', { geo_entity_id: geoId }],
+      ['a role title', { role_title: 'Teacher' }],
+    ])('400s when given %s', async (_label, extra) => {
+      const { ctrl, createStaff } = setupDevice();
+      await expect(
+        ctrl.staffCreate({
+          role: 'field_device',
+          external_id: '9876543210',
+          ...extra,
+        }),
+      ).rejects.toThrow(BadRequestException);
+      expect(createStaff).not.toHaveBeenCalled();
+    });
+
+    it('409s when the number already exists in any role', async () => {
+      const { ctrl, createStaff } = setupDevice();
+      createStaff.mockRejectedValue(new ConflictException('exists'));
+      await expect(
+        ctrl.staffCreate({ role: 'field_device', external_id: '9876543210' }),
+      ).rejects.toThrow(ConflictException);
+    });
+  });
 });
 
 describe('UserController.listStaff', () => {
@@ -1083,6 +1186,7 @@ describe('UserController.lookup + getStaff', () => {
       'staff',
       'dev',
       'admin',
+      'field_device',
     ]);
     await ctrl.lookup('9', '0');
     expect(lookupStaff).toHaveBeenLastCalledWith('9');

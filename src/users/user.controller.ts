@@ -171,6 +171,15 @@ export class UserController {
     @Body() body: StaffCreateDto,
   ): Promise<StaffCreateResponse> {
     const external_id = normaliseStaffPhone(body.external_id);
+    if (body.role === 'field_device') {
+      return this.fieldDeviceCreate(body, external_id);
+    }
+    if (!body.name?.trim()) {
+      throw new BadRequestException('name is required');
+    }
+    if (!body.geo_entity_id) {
+      throw new BadRequestException('geo_entity_id is required');
+    }
     const geo = await this.geoEntityService.getById(body.geo_entity_id);
     if (!geo || geo.status !== 'operational' || geo.deleted_at !== null) {
       throw new UnprocessableEntityException(
@@ -202,6 +211,44 @@ export class UserController {
     });
     this.logger.log(
       `staff-create: ${toLogId(external_id)} → ${user.id} (${geo.type} ${geo.code})`,
+    );
+    return { user: row, link: row.link };
+  }
+
+  // A field device (UserRole 'field_device'): only the number is needed. It
+  // belongs to no school and carries no role title, so both are refused
+  // rather than silently dropped.
+  private async fieldDeviceCreate(
+    body: StaffCreateDto,
+    external_id: string,
+  ): Promise<StaffCreateResponse> {
+    if (body.geo_entity_id !== undefined || body.role_title?.trim()) {
+      throw new BadRequestException(
+        'A field device takes no geo_entity_id or role_title',
+      );
+    }
+    const user = await this.userService.createStaff({
+      role: 'field_device',
+      name: body.name?.trim() || `Field device ${external_id.slice(-4)}`,
+      external_id,
+      geo_entity_id: null,
+      role_title: null,
+      staff_notes: body.staff_notes?.trim() || null,
+    });
+    const row = withLink({
+      id: user.id,
+      external_id: user.external_id,
+      name: user.name,
+      role: user.role ?? 'field_device',
+      role_title: null,
+      staff_notes: user.staff_notes,
+      geo_entity_id: null,
+      geo_entity_name: null,
+      geo_entity_type: null,
+      deleted_at: user.deleted_at,
+    });
+    this.logger.log(
+      `staff-create: ${toLogId(external_id)} → ${user.id} (field_device)`,
     );
     return { user: row, link: row.link };
   }
@@ -1050,7 +1097,8 @@ export class UserController {
   @Get(':id')
   async getStaff(@Param('id') id: string): Promise<StaffUserDetail> {
     const row = await this.userService.getStaff(id);
-    // Non-staff roles (dev/admin/student) and unknown ids are the same 404:
+    // Roles the console does not manage (dev/admin/student) and unknown ids
+    // are the same 404:
     // this endpoint exists for the /onboarding page only.
     if (!row) throw new NotFoundException('User not found');
     const geo_entity = row.geo_entity_id
