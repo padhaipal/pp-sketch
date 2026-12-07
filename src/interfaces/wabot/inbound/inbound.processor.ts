@@ -18,6 +18,9 @@ import {
 } from '../../../otel/otel';
 import {
   buildJobAttributes,
+  fieldDeviceMutedReply,
+  fieldDeviceTrigger,
+  fieldDeviceWipe,
   wabotInboundJobDuration,
 } from '../../../otel/metrics';
 import { toLogId } from '../../../otel/pii';
@@ -38,7 +41,18 @@ import {
   rearmHailMaryBestEffort,
   sendAudioOnlyRedirect,
   sendFallbackAndHandle,
+  sendStidOrFallbackText,
 } from './inbound.utils';
+import {
+  FIELD_DEVICE_ROLE,
+  MUTE_ACTIVE_FALLBACK_TEXT,
+  MUTE_ACTIVE_STATE_TRANSITION_ID,
+  MUTE_DURATION_MINUTES,
+  TIMER_SET_FALLBACK_TEXT,
+  TIMER_SET_STATE_TRANSITION_ID,
+  parseTriggerPhrase,
+} from './trigger-phrases';
+import { clearMute, getMuteState, setMute } from '../../redis/mute';
 
 const logger = new Logger('WabotInboundProcessor');
 
@@ -396,39 +410,149 @@ export async function processWabotInboundJob(
       let texts: string[] = [];
       let trigger: OutboundTrigger = 'inbound-reply';
 
-      // 4a. Parent onboarding gate. Un-onboarded users (post-cutoff, no
-      // consent/birth year yet) only ever talk to the onboarding machine:
-      // voice notes are classified per state; anything else gets the
-      // audio-only redirect. Falls through to step 9 like the lesson paths.
-      if (!userService.isOnboarded(user)) {
-        path = 'onboarding';
-        if (payload.message.type !== 'audio') {
-          await sendAudioOnlyRedirect(mediaMetaDataService, wabotOutbound, {
-            user,
-            payload,
-            ctx,
+      // 4a. Field-device trigger phrases (trigger-phrases.ts). Only a
+      // field_device account's TEXT that is exactly one of the hardcoded
+      // phrases; every other text falls through to the audio-only redirect.
+      const triggerPhrase =
+        user.role === FIELD_DEVICE_ROLE && payload.message.type === 'text'
+          ? parseTriggerPhrase(payload.message.text?.body ?? '')
+          : null;
+      if (triggerPhrase) {
+        span.setAttribute('pp.trigger.kind', triggerPhrase.kind);
+      }
+
+      // `timerN`: the bot goes quiet N minutes from now, for 30 minutes.
+      // One Redis key, read lazily in 4b — no job wakes up at either end.
+      if (triggerPhrase?.kind === 'timer') {
+        path = 'trigger-timer';
+        span.setAttribute('pp.trigger.minutes', triggerPhrase.minutes);
+        try {
+          const window = await setMute({
+            userId: user.id,
+            delayMinutes: triggerPhrase.minutes,
+            durationMinutes: MUTE_DURATION_MINUTES,
           });
+          logger.log(
+            `field-device trigger timer${String(triggerPhrase.minutes)}: user ${toLogId(user.external_id)} mute ${new Date(window.from).toISOString()} → ${new Date(window.until).toISOString()}`,
+          );
+          await sendStidOrFallbackText(
+            mediaMetaDataService,
+            wabotOutbound,
+            outboundMessages,
+            {
+              user,
+              payload,
+              ctx,
+              stateTransitionId: TIMER_SET_STATE_TRANSITION_ID,
+              fallbackText: TIMER_SET_FALLBACK_TEXT(triggerPhrase.minutes),
+            },
+          );
+        } catch (err) {
+          fieldDeviceTrigger.add(1, { kind: 'timer', outcome: 'error' });
+          throw err;
+        }
+        fieldDeviceTrigger.add(1, { kind: 'timer', outcome: 'ok' });
+        outcome = 'success';
+        return;
+      }
+
+      // 4b. Mute check — field devices only (nobody else can set a window),
+      // and never for a trigger: a levelN sent mid-mute must still run. A
+      // muted message is answered with mute-active and otherwise dropped:
+      // not stored, not transcribed, not graded. Fails open (redis/mute.ts).
+      if (!triggerPhrase && user.role === FIELD_DEVICE_ROLE) {
+        const muteState = await getMuteState(user.id);
+        span.setAttribute('pp.mute.state', muteState);
+        if (muteState === 'muted') {
+          path = 'muted';
+          fieldDeviceMutedReply.add(1);
+          logger.log(
+            `field-device muted: ${payload.message.type} from ${toLogId(user.external_id)} answered with ${MUTE_ACTIVE_STATE_TRANSITION_ID}`,
+          );
+          await sendStidOrFallbackText(
+            mediaMetaDataService,
+            wabotOutbound,
+            outboundMessages,
+            {
+              user,
+              payload,
+              ctx,
+              stateTransitionId: MUTE_ACTIVE_STATE_TRANSITION_ID,
+              fallbackText: MUTE_ACTIVE_FALLBACK_TEXT,
+            },
+          );
           outcome = 'success';
           return;
         }
-        const { audioEntity, transcripts } = await persistAndTranscribeAudio(
-          mediaMetaDataService,
-          { payload, user, span },
-        );
-        userMessageId = audioEntity.id;
-        // A prior attempt may have written this message's onboarding row
-        // before failing downstream — drop it so the turn re-runs cleanly.
-        if (job.attemptsMade > 0) {
-          await onboardingService.rollback(userMessageId);
+      }
+
+      if (triggerPhrase?.kind === 'level') {
+        // `levelN`: hand the phone to the next child. Wipe everything the
+        // previous child sent, then start a fresh lesson at level N. Falls
+        // through to step 9 like the lesson paths.
+        path = 'trigger-level';
+        span.setAttribute('pp.trigger.level', triggerPhrase.level);
+        try {
+          // 1–3. Bucket objects, then the media rows (the cascade removes
+          // transcripts, lesson states, graded scores and audit rows — which
+          // leaves the seed scores as each letter's latest, i.e. weighting
+          // reset). A failed wipe never blocks the new lesson: the data
+          // stays until the next levelN retries it, and the counter + error
+          // log make that visible.
+          try {
+            const wipe = await mediaMetaDataService.deleteUserInboundMedia(
+              user.id,
+            );
+            fieldDeviceWipe.add(1, { outcome: wipe.outcome });
+            span.setAttribute('pp.wipe.outcome', wipe.outcome);
+            span.setAttribute('pp.wipe.rows_deleted', wipe.rows_deleted);
+            span.setAttribute('pp.wipe.s3_objects', wipe.s3_objects);
+            span.setAttribute('pp.wipe.s3_failed', wipe.s3_failed);
+            logger.log(
+              `field-device wipe: user ${toLogId(user.external_id)} outcome=${wipe.outcome} rows_deleted=${String(wipe.rows_deleted)} s3_objects=${String(wipe.s3_objects)} s3_failed=${String(wipe.s3_failed)}`,
+            );
+          } catch (err) {
+            fieldDeviceWipe.add(1, { outcome: 'error' });
+            span.setAttribute('pp.wipe.outcome', 'error');
+            logger.error(
+              `field-device wipe FAILED for ${toLogId(user.external_id)} — previous data retained until the next levelN: ${(err as Error).message}`,
+            );
+          }
+
+          // 4. The trigger message itself anchors the new lesson row. It is
+          // created AFTER the wipe, or the wipe would take it too (which is
+          // also what makes a BullMQ retry clean up the failed attempt).
+          const triggerEntity = await mediaMetaDataService.createTextMedia({
+            text: payload.message.text!.body,
+            user,
+            media_details: { field_device_trigger: true },
+          });
+          userMessageId = triggerEntity.id;
+          const lesson = await literacyLessonService.processAnswer({
+            user,
+            user_message_id: userMessageId,
+            forced_level: triggerPhrase.level,
+          });
+
+          // 5. A new child starts unmuted.
+          const muteCleared = await clearMute(user.id);
+          span.setAttribute('pp.mute.cleared', muteCleared);
+
+          await rearmHailMaryBestEffort({ user, userMessageId, span });
+          stateTransitionIds = [...lesson.stateTransitionIds];
+          sentenceText = lesson.sentenceText;
+          flowPassageText = lesson.flowPassageText;
+          trigger = 'field-device-trigger';
+          logger.log(
+            `field-device trigger level${String(triggerPhrase.level)}: user ${toLogId(user.external_id)} fresh lesson stids=[${stateTransitionIds.join(', ')}] mute_cleared=${String(muteCleared)}`,
+          );
+        } catch (err) {
+          fieldDeviceTrigger.add(1, { kind: 'level', outcome: 'error' });
+          throw err;
         }
-        ({ stateTransitionIds, texts } = await onboardingService.handleTurn({
-          user,
-          transcripts,
-          user_message_id: userMessageId,
-        }));
-        trigger = 'onboarding';
+        fieldDeviceTrigger.add(1, { kind: 'level', outcome: 'ok' });
       } else if (payload.message.type === 'interactive') {
-        // 4b. Comprehension flow submission (interactive → nfm_reply). The
+        // 4c. Comprehension flow submission (interactive → nfm_reply). The
         // answer id inside response_json is untrusted device input —
         // processAnswer validates it against the current lesson's passage and
         // returns {ignored: true} for anything mistimed or forged.
@@ -497,6 +621,7 @@ export async function processWabotInboundJob(
           ...(await usageMilestoneStids(userActivityService, user.id)),
         );
       } else if (payload.message.type !== 'audio') {
+        // 5. Anything that is not a voice note — onboarded or not.
         path = 'non-audio-redirect';
         await sendAudioOnlyRedirect(mediaMetaDataService, wabotOutbound, {
           user,
@@ -505,6 +630,28 @@ export async function processWabotInboundJob(
         });
         outcome = 'success';
         return;
+      } else if (!userService.isOnboarded(user)) {
+        // 5a. Parent onboarding gate. Un-onboarded users (post-cutoff, no
+        // consent/birth year yet) send their voice notes to the onboarding
+        // machine, classified per state. Falls through to step 9 like the
+        // lesson paths.
+        path = 'onboarding';
+        const { audioEntity, transcripts } = await persistAndTranscribeAudio(
+          mediaMetaDataService,
+          { payload, user, span },
+        );
+        userMessageId = audioEntity.id;
+        // A prior attempt may have written this message's onboarding row
+        // before failing downstream — drop it so the turn re-runs cleanly.
+        if (job.attemptsMade > 0) {
+          await onboardingService.rollback(userMessageId);
+        }
+        ({ stateTransitionIds, texts } = await onboardingService.handleTurn({
+          user,
+          transcripts,
+          user_message_id: userMessageId,
+        }));
+        trigger = 'onboarding';
       } else {
         // 6. Process audio message
         path = 'audio-reply';

@@ -436,3 +436,16 @@ After all items processed:
 - Every discarded question (both paths) now carries
   `question.explanation` from `explainGateFailure` — plain-language why
   (what the check tests, tally, judge's wrong picks by option letter).
+
+
+## 2026-12: `deleteUserInboundMedia(userId)`
+
+HARD delete for the field-device `levelN` wipe (`src/docs/field-devices.md`).
+Collects the `s3_key`s under the user's `source = 'whatsapp'` rows (recursive
+over `input_media_id`), deletes the bucket objects (20 at a time,
+`allSettled`), then `DELETE FROM media_metadata WHERE user_id = $1 AND
+source = 'whatsapp'` — the FK cascade removes transcripts, lesson states,
+graded scores, onboarding and outbound audit rows. Any failed bucket delete →
+the rows are kept and the outcome is `s3_failed`. Returns
+`{ outcome: 'ok' | 'empty' | 's3_failed', rows_deleted, s3_objects, s3_failed }`.
+Note `dataSource.query` answers a DELETE with `[rows, rowCount]`.

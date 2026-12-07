@@ -4709,3 +4709,149 @@ describe('MediaMetaDataService.listPassageQuestionsForExport', () => {
     expect(sql).not.toMatch(/WHERE[^;]*rolled_back = false/);
   });
 });
+
+// ─── deleteUserInboundMedia — the field-device levelN wipe (2026-12) ────────
+
+describe('deleteUserInboundMedia', () => {
+  let logSpy: jest.SpyInstance;
+  let errorSpy: jest.SpyInstance;
+  beforeEach(() => {
+    logSpy = jest
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => undefined);
+    errorSpy = jest
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    logSpy.mockRestore();
+    errorSpy.mockRestore();
+  });
+
+  // dataSource.query answers a SELECT with rows and a DELETE with
+  // [rows, rowCount] (TypeORM pg driver).
+  function wipeSetup(opts: {
+    keys: string[];
+    deletedRows?: number;
+    failKeys?: string[];
+  }) {
+    const dsQuery = jest.fn().mockImplementation(async (sql: string) =>
+      sql.includes('DELETE FROM media_metadata')
+        ? [
+            Array.from({ length: opts.deletedRows ?? 0 }, (_, i) => ({
+              id: `m-${String(i)}`,
+            })),
+            opts.deletedRows ?? 0,
+          ]
+        : opts.keys.map((s3_key) => ({ s3_key })),
+    );
+    const bucketDelete = jest.fn().mockImplementation(async (key: string) => {
+      if (opts.failKeys?.includes(key)) throw new Error('s3 down');
+    });
+    const { service } = makeService({
+      dsQuery,
+      bucket: { delete: bucketDelete },
+    });
+    return { service, dsQuery, bucketDelete };
+  }
+
+  it('deletes the bucket objects first, then the rows, and reports both', async () => {
+    const { service, dsQuery, bucketDelete } = wipeSetup({
+      keys: ['k1', 'k2', 'k3'],
+      deletedRows: 7,
+    });
+    const out = await service.deleteUserInboundMedia('u-1');
+    expect(out).toEqual({
+      outcome: 'ok',
+      rows_deleted: 7,
+      s3_objects: 3,
+      s3_failed: 0,
+    });
+    expect(bucketDelete.mock.calls.map((c) => c[0])).toEqual([
+      'k1',
+      'k2',
+      'k3',
+    ]);
+    expect(dsQuery).toHaveBeenCalledTimes(2);
+    const deleteOrder = dsQuery.mock.invocationCallOrder[1];
+    for (const order of bucketDelete.mock.invocationCallOrder) {
+      expect(order).toBeLessThan(deleteOrder);
+    }
+  });
+
+  it('is scoped to the user and to inbound WhatsApp rows — other media the account owns survives', async () => {
+    const { service, dsQuery } = wipeSetup({ keys: ['k1'], deletedRows: 1 });
+    await service.deleteUserInboundMedia('u-1');
+    const [selectSql, selectParams] = dsQuery.mock.calls[0];
+    expect(selectSql).toMatch(/user_id = \$1 AND source = 'whatsapp'/);
+    // …plus everything hanging off those rows (transcripts).
+    expect(selectSql).toMatch(/m\.input_media_id = s\.id/);
+    expect(selectParams).toEqual(['u-1']);
+    const [deleteSql, deleteParams] = dsQuery.mock.calls[1];
+    expect(deleteSql).toMatch(
+      /DELETE FROM media_metadata\s+WHERE user_id = \$1 AND source = 'whatsapp'/,
+    );
+    expect(deleteParams).toEqual(['u-1']);
+  });
+
+  it('KEEPS the rows when any bucket delete fails, so the keys survive for the next attempt', async () => {
+    const { service, dsQuery, bucketDelete } = wipeSetup({
+      keys: ['k1', 'k2', 'k3'],
+      deletedRows: 9,
+      failKeys: ['k2'],
+    });
+    const out = await service.deleteUserInboundMedia('u-1');
+    expect(out).toEqual({
+      outcome: 's3_failed',
+      rows_deleted: 0,
+      s3_objects: 2,
+      s3_failed: 1,
+    });
+    // every key was still attempted
+    expect(bucketDelete).toHaveBeenCalledTimes(3);
+    // the SELECT only — no DELETE
+    expect(dsQuery).toHaveBeenCalledTimes(1);
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining('media rows kept for retry'),
+    );
+  });
+
+  it('rows with no bucket object (texts, flow taps) are still deleted', async () => {
+    const { service, bucketDelete } = wipeSetup({ keys: [], deletedRows: 2 });
+    expect(await service.deleteUserInboundMedia('u-1')).toEqual({
+      outcome: 'ok',
+      rows_deleted: 2,
+      s3_objects: 0,
+      s3_failed: 0,
+    });
+    expect(bucketDelete).not.toHaveBeenCalled();
+  });
+
+  it('reports "empty" when the user has nothing stored', async () => {
+    const { service } = wipeSetup({ keys: [], deletedRows: 0 });
+    expect((await service.deleteUserInboundMedia('u-1')).outcome).toBe('empty');
+  });
+
+  it('deletes more objects than one batch holds', async () => {
+    const keys = Array.from({ length: 45 }, (_, i) => `k${String(i)}`);
+    const { service, bucketDelete } = wipeSetup({ keys, deletedRows: 45 });
+    const out = await service.deleteUserInboundMedia('u-1');
+    expect(bucketDelete).toHaveBeenCalledTimes(45);
+    expect(out.s3_objects).toBe(45);
+  });
+
+  it('propagates a database failure (the caller counts it and carries on)', async () => {
+    const dsQuery = jest.fn().mockRejectedValue(new Error('db down'));
+    const { service } = makeService({ dsQuery });
+    await expect(service.deleteUserInboundMedia('u-1')).rejects.toThrow(
+      'db down',
+    );
+  });
+
+  it('400s without a user id', async () => {
+    const { service } = makeService({});
+    await expect(service.deleteUserInboundMedia('')).rejects.toThrow(
+      BadRequestException,
+    );
+  });
+});

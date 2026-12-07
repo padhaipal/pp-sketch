@@ -73,3 +73,9 @@ export function validateProcessAnswerOptions(options: unknown): ProcessAnswerOpt
 Optional, null when unknown; a finite non-negative number otherwise
 (BadRequest if not). The voice note's length for the reading-speed gate
 (literacy-lesson.machine.prompt.md).
+
+
+## 2026-12: `forced_level`
+
+Optional positive integer on `ProcessAnswerOptions`; 400 otherwise, and 400
+when combined with `transcripts` or `comprehension_answer_id`.

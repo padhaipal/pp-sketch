@@ -129,3 +129,33 @@ Step 4b (comprehension flow submission) now also:
   (a turn adds < 298 s; thresholds are ≥ 5 min apart).
 
 Reading-speed stays voice-only (a tap has no recording).
+
+
+## 2026-12: field-device trigger phrases, mute, and branch order
+
+Full description: `src/docs/field-devices.md`. After the staleness guard the
+order is now:
+
+- 4a. trigger parse — `user.role === 'field_device'` AND type `text` AND
+  `parseTriggerPhrase(body)` (trigger-phrases.ts, exact match).
+  - `timerN` → `setMute({userId, delayMinutes: N, durationMinutes: 30})`,
+    reply `sendStidOrFallbackText('timer-set', …)`, path `trigger-timer`,
+    return. A failed `setMute` fails the job (no "timer set" reply).
+- 4b. mute check — field devices only, never for a trigger:
+  `getMuteState(user.id) === 'muted'` → reply `mute-active`, path `muted`,
+  return. The message is not stored / transcribed / graded.
+  - `levelN` → `mediaMetaDataService.deleteUserInboundMedia(user.id)` (a
+    failed or throwing wipe is counted + logged and does NOT stop the turn)
+    → `createTextMedia` (after the wipe) → `processAnswer({forced_level})` →
+    `clearMute` → hail-mary re-arm → falls through to step 9 with trigger
+    `field-device-trigger`. No usage milestones.
+- 4c. interactive (flow tap) — now BEFORE the onboarding gate: an
+  un-onboarded user's tap goes to `processAnswer`, which ignores it.
+- 5. non-audio → audio-only redirect, onboarded or not (path
+  `non-audio-redirect` for both).
+- 5a. onboarding gate — un-onboarded voice notes only.
+- 6+. audio lesson turn, unchanged.
+
+Counters: `fieldDeviceTrigger{kind,outcome}`, `fieldDeviceWipe{outcome}`,
+`fieldDeviceMutedReply`. Span attributes: `pp.trigger.*`, `pp.mute.*`,
+`pp.wipe.*`.

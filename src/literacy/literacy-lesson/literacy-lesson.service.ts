@@ -28,7 +28,7 @@ import {
   validateProcessAnswerOptions,
 } from './literacy-lesson.dto';
 import { splitLessonWords } from './lesson-words.utils';
-import { AserService } from '../aser/aser.service';
+import { AserService, type AserPlan } from '../aser/aser.service';
 import {
   applyAserTurn,
   type AserLetterCounts,
@@ -220,8 +220,16 @@ export class LiteracyLessonService {
           | 'fresh'
           | 'stale-restart'
           | 'continue'
-          | 'complete-restart' = 'continue';
-        if (!currentState) {
+          | 'complete-restart'
+          | 'forced-level' = 'continue';
+        // Field-device levelN trigger: always a fresh lesson at that level,
+        // never the stale-restart prompt, never an ASER item.
+        const forcedLevel = validated.forced_level ?? null;
+        if (forcedLevel !== null) {
+          startFresh = true;
+          lessonPath = 'forced-level';
+          span.setAttribute('pp.lesson.forced_level', forcedLevel);
+        } else if (!currentState) {
           startFresh = true;
           lessonPath = 'fresh';
         } else {
@@ -271,12 +279,15 @@ export class LiteracyLessonService {
         if (startFresh) {
           // 5. Start a new lesson — an ASER item when a test is due or in
           // progress, otherwise the normal selection.
-          const plan = this.aserService
-            ? await this.aserService.planFreshLesson(
-                validated.user.id,
-                prevAser,
-              )
-            : null;
+          const plan: AserPlan | null =
+            forcedLevel !== null
+              ? { kind: 'normal', forcedLevel, finishedAser: null }
+              : this.aserService
+                ? await this.aserService.planFreshLesson(
+                    validated.user.id,
+                    prevAser,
+                  )
+                : null;
           let input: InputFrom<typeof machine>;
           if (plan?.kind === 'aser') {
             selectedLevel = null;

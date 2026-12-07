@@ -33,6 +33,12 @@ export interface ProcessAnswerOptions {
   // ingest) — the reading-speed gate on passage reads (sentence-assessment
   // MIN_READ_WPM). Omit / null when unknown: no gate.
   audio_duration_ms?: number | null;
+  // Field-device `levelN` trigger (wabot/inbound/trigger-phrases.ts): start
+  // a FRESH lesson at exactly this level, whatever lesson is in flight and
+  // with no ASER test planned for this start. The selector's own clamps
+  // (floor, MAX_LESSON_LEVEL, MAX_LESSON_LEVEL_CAP) still apply. Mutually
+  // exclusive with transcripts and comprehension_answer_id.
+  forced_level?: number;
 }
 
 export interface ProcessAnswerResult {
@@ -133,11 +139,32 @@ export function validateProcessAnswerOptions(
     }
   }
 
+  if (o.forced_level !== undefined) {
+    if (
+      typeof o.forced_level !== 'number' ||
+      !Number.isInteger(o.forced_level) ||
+      o.forced_level < 1
+    ) {
+      throw new BadRequestException(
+        'processAnswer() options.forced_level must be a positive integer',
+      );
+    }
+    if (
+      o.transcripts !== undefined ||
+      o.comprehension_answer_id !== undefined
+    ) {
+      throw new BadRequestException(
+        'processAnswer() options.forced_level cannot be combined with transcripts or comprehension_answer_id',
+      );
+    }
+  }
+
   return {
     user: o.user as User,
     transcripts: o.transcripts as MediaMetaData[] | undefined,
     user_message_id: o.user_message_id,
     comprehension_answer_id: o.comprehension_answer_id,
     audio_duration_ms: o.audio_duration_ms,
+    forced_level: o.forced_level,
   };
 }

@@ -137,3 +137,51 @@ export const outboundRecordFailure = meter.createCounter(
       'Failed outbound_messages audit-log writes (delivery unaffected; audit trail has a hole).',
   },
 );
+
+// ─── Field devices (trigger phrases, 2026-12) ────────────────────────────────
+// All four are low-volume and low-cardinality (a handful of phones).
+
+// One per handled trigger phrase. Attributes: kind ("timer" | "level"),
+// outcome ("ok" | "error" — error = the handler threw, BullMQ retries).
+export const fieldDeviceTrigger = meter.createCounter(
+  'pp.field_device.trigger_total',
+  {
+    description:
+      'Field-device trigger phrases handled (timerN / levelN), by kind and outcome.',
+  },
+);
+
+// One per `levelN` data wipe. Attribute: outcome
+//   "ok"        — bucket objects and media rows deleted
+//   "empty"     — nothing to delete
+//   "s3_failed" — a bucket delete failed, so the rows were KEPT (the next
+//                 levelN retries); the previous child's data is still stored
+//   "error"     — the wipe threw (database)
+// A sustained non-zero s3_failed / error rate means recordings are being
+// retained past the rotation that should have removed them.
+export const fieldDeviceWipe = meter.createCounter(
+  'pp.field_device.wipe_total',
+  {
+    description:
+      'Field-device data wipes run by a levelN trigger, by outcome (s3_failed = rows kept for retry).',
+  },
+);
+
+// Inbound messages answered with the mute-active reply instead of a lesson.
+export const fieldDeviceMutedReply = meter.createCounter(
+  'pp.field_device.muted_reply_total',
+  {
+    description:
+      'Inbound messages from a muted field device (answered with mute-active, not processed).',
+  },
+);
+
+// Mute-window reads that failed or timed out. The read fails open (treated
+// as not muted), so a non-zero rate means mutes are silently not applying.
+export const fieldDeviceMuteReadFailure = meter.createCounter(
+  'pp.field_device.mute_read_failure_total',
+  {
+    description:
+      'Field-device mute reads that failed or timed out (fail-open: treated as not muted).',
+  },
+);

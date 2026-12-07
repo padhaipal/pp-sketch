@@ -1528,6 +1528,8 @@ describe('UserService.isOnboarded', () => {
   it('true for a non-student role (admin/dev accounts never onboard)', () => {
     expect(svc().isOnboarded({ ...base, role: 'admin' })).toBe(true);
     expect(svc().isOnboarded({ ...base, role: 'dev' })).toBe(true);
+    // A field device never sees the onboarding questions.
+    expect(svc().isOnboarded({ ...base, role: 'field_device' })).toBe(true);
     expect(svc().isOnboarded({ ...base, role: 'student' })).toBe(false);
   });
 
@@ -1734,6 +1736,34 @@ describe('UserService.createStaff', () => {
       expect.any(Number),
     );
   });
+
+  it('creates a field_device with no geo entity or role title when asked, seeded like any account', async () => {
+    const repo = makeRepo();
+    const score = makeScore();
+    repo.findOneBy.mockResolvedValue(null);
+    repo.create.mockImplementation((u: unknown) => u);
+    repo.save.mockImplementation(async (u: unknown) => u);
+    const svc = makeService(repo, jest.fn(), makeCache(), score);
+
+    await svc.createStaff({
+      role: 'field_device',
+      name: 'Field device 3210',
+      external_id: '919876543210',
+      geo_entity_id: null,
+      role_title: null,
+    });
+    expect(repo.create).toHaveBeenCalledWith({
+      id: 'gen-uuid',
+      external_id: '919876543210',
+      name: 'Field device 3210',
+      role: 'field_device',
+      geo_entity_id: null,
+      role_title: null,
+      staff_notes: null,
+      avatar_seed: 'gen-uuid',
+    });
+    expect(score.createSeedScores).toHaveBeenCalledWith('gen-uuid');
+  });
 });
 
 describe('UserService.lookupStaff / getStaff', () => {
@@ -1783,7 +1813,7 @@ describe('UserService.lookupStaff / getStaff', () => {
     expect(row?.deleted_at).toBeInstanceOf(Date);
     expect(ds.mock.calls[0][1]).toEqual([
       '11111111-1111-4111-8111-111111111111',
-      ['education_official', 'staff'],
+      ['education_official', 'staff', 'field_device'],
     ]);
   });
 });
@@ -1930,7 +1960,7 @@ describe('UserService.listStaff', () => {
     expect(sql).toMatch(/u\.role_title ILIKE/);
     expect(sql).toMatch(/g\.name ILIKE/);
     expect(params).toEqual([
-      ['education_official', 'staff'],
+      ['education_official', 'staff', 'field_device'],
       '50\\%\\_x',
       '50',
       100,

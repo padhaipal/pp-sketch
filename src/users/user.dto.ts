@@ -51,10 +51,28 @@ export const USER_ROLES = [
   'staff',
   'dev',
   'admin',
+  // A phone a field worker rotates among children in a classroom
+  // (2026-12). No school, no referrer; skips onboarding like every
+  // non-student role; the only role the trigger phrases answer to
+  // (interfaces/wabot/inbound/trigger-phrases.ts). Created from the
+  // onboarding console; role changes in and out via PATCH are allowed.
+  'field_device',
 ] as const;
 export type UserRole = (typeof USER_ROLES)[number];
 // Roles the staff endpoints (lookup, GET /users/:id, /onboarding) deal in.
 export const STAFF_ROLES: readonly UserRole[] = ['education_official', 'staff'];
+// Roles the onboarding console lists and opens (GET /users/staff,
+// GET /users/:id): staff plus field devices.
+export const CONSOLE_ROLES: readonly UserRole[] = [
+  ...STAFF_ROLES,
+  'field_device',
+];
+// The roles POST /users/staff-create can mint.
+export const STAFF_CREATE_ROLES = [
+  'education_official',
+  'field_device',
+] as const;
+export type StaffCreateRole = (typeof STAFF_CREATE_ROLES)[number];
 // Roles whose accounts the staff endpoints must never expose or edit.
 export const PROTECTED_ROLES: readonly UserRole[] = ['dev', 'admin'];
 
@@ -112,18 +130,27 @@ export class PatchUserDto {
   reactivate?: true;
 }
 
-// POST /users/staff-create body.
+// POST /users/staff-create body. `role` defaults to education_official,
+// which requires name + geo_entity_id (enforced in the controller, 400). A
+// field_device needs only the number: it takes no geo entity or role title,
+// and its name defaults to "Field device <last 4 digits>".
 export class StaffCreateDto {
+  @IsIn(STAFF_CREATE_ROLES)
+  @IsOptional()
+  role?: StaffCreateRole;
+
   @IsString()
   @IsNotEmpty()
-  name: string;
+  @IsOptional()
+  name?: string;
 
   @IsString()
   @IsNotEmpty()
   external_id: string;
 
   @IsUUID()
-  geo_entity_id: string;
+  @IsOptional()
+  geo_entity_id?: string;
 
   @IsString()
   @IsOptional()
@@ -536,9 +563,12 @@ export interface CreateStaffOptions {
   name: string;
   // Already normalised (normaliseStaffPhone).
   external_id: string;
-  geo_entity_id: string;
-  role_title: string;
+  // Null for a field device (no school, no title).
+  geo_entity_id: string | null;
+  role_title: string | null;
   staff_notes?: string | null;
+  // Defaults to education_official.
+  role?: StaffCreateRole;
 }
 
 // Splits a list of user identifiers into uuids and normalized E.164 external

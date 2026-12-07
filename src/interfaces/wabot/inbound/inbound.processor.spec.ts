@@ -31,9 +31,27 @@ jest.mock('../../../otel/otel', () => ({
   injectCarrierFromContext: jest.fn(() => ({ from: 'ctx' })),
 }));
 
+const mockTriggerCounter = jest.fn();
+const mockWipeCounter = jest.fn();
+const mockMutedReplyCounter = jest.fn();
 jest.mock('../../../otel/metrics', () => ({
   wabotInboundJobDuration: { record: jest.fn() },
   buildJobAttributes: (outcome: string) => ({ outcome, load_test: 'false' }),
+  fieldDeviceTrigger: { add: (...a: unknown[]) => mockTriggerCounter(...a) },
+  fieldDeviceWipe: { add: (...a: unknown[]) => mockWipeCounter(...a) },
+  fieldDeviceMutedReply: {
+    add: (...a: unknown[]) => mockMutedReplyCounter(...a),
+  },
+}));
+
+// Field-device mute store (BullMQ Redis) — never a real connection in specs.
+const mockSetMute = jest.fn();
+const mockGetMuteState = jest.fn();
+const mockClearMute = jest.fn();
+jest.mock('../../redis/mute', () => ({
+  setMute: (...a: unknown[]) => mockSetMute(...a),
+  getMuteState: (...a: unknown[]) => mockGetMuteState(...a),
+  clearMute: (...a: unknown[]) => mockClearMute(...a),
 }));
 
 jest.mock('../../../otel/baggage-keys', () => ({
@@ -90,6 +108,12 @@ function makeMocks(
     findMediaByStateTransitionId: jest.fn().mockResolvedValue({}),
     markRolledBack: jest.fn().mockResolvedValue(undefined),
     createTextMedia: jest.fn(),
+    deleteUserInboundMedia: jest.fn().mockResolvedValue({
+      outcome: 'ok',
+      rows_deleted: 4,
+      s3_objects: 2,
+      s3_failed: 0,
+    }),
   };
   const literacyLessonService = {
     processAnswer: jest.fn().mockResolvedValue({
@@ -2565,18 +2589,41 @@ describe('processWabotInboundJob — parent onboarding gate', () => {
         media: [{ type: 'video', url: 'https://wa/prompt.mp4' }],
       }),
     );
-    expect(mockSpanSetAttribute).toHaveBeenCalledWith('pp.path', 'onboarding');
+    // The non-audio redirect now sits ahead of the onboarding gate
+    // (2026-12 reorder), so the path label is the shared one.
+    expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+      'pp.path',
+      'non-audio-redirect',
+    );
+    expect(mocks.userService.isOnboarded).not.toHaveBeenCalled();
     expect(mockSpanSetAttribute).toHaveBeenCalledWith('pp.outcome', 'success');
   });
 
-  it('also redirects a flow tap (interactive) from an un-onboarded user', async () => {
+  it('a flow tap (interactive) from an un-onboarded user takes the comprehension path, where it is ignored', async () => {
     const { mocks } = unOnboarded();
+    mocks.mediaMetaDataService.createTextMedia.mockResolvedValue({
+      id: 'tap-entity-1',
+    });
+    mocks.literacyLessonService.processAnswer.mockResolvedValue({
+      stateTransitionIds: [],
+      isComplete: false,
+      ignored: true,
+    });
     await runJob(createInteractiveJob('{"answer_id":"opt-9"}'), mocks);
     expect(mocks.onboardingService.handleTurn).not.toHaveBeenCalled();
-    expect(mocks.literacyLessonService.processAnswer).not.toHaveBeenCalled();
-    expect(
-      mocks.mediaMetaDataService.findMediaByStateTransitionId,
-    ).toHaveBeenCalledWith('audio-only-request');
+    expect(mocks.userService.isOnboarded).not.toHaveBeenCalled();
+    expect(mocks.literacyLessonService.processAnswer).toHaveBeenCalledWith(
+      expect.objectContaining({ comprehension_answer_id: 'opt-9' }),
+    );
+    expect(mocks.mediaMetaDataService.markRolledBack).toHaveBeenCalledWith(
+      'tap-entity-1',
+    );
+    expect(mocks.wabotOutbound.sendMessage).not.toHaveBeenCalled();
+    expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+      'pp.path',
+      'comprehension-answer',
+    );
+    expect(mockSpanSetAttribute).toHaveBeenCalledWith('pp.outcome', 'skipped');
   });
 
   it("on a BullMQ retry rolls back the previous attempt's row before handleTurn", async () => {
@@ -2647,5 +2694,583 @@ describe('processWabotInboundJob — parent onboarding gate', () => {
     expect(mocks.userService.isOnboarded).not.toHaveBeenCalled();
     expect(mocks.onboardingService.handleTurn).not.toHaveBeenCalled();
     expect(mockSpanSetAttribute).toHaveBeenCalledWith('pp.path', 'stale-skip');
+  });
+});
+
+// ─── field-device trigger phrases + mute (2026-12) ───────────────────────────
+
+describe('processWabotInboundJob — field-device triggers', () => {
+  const rearmHailMary = jest.requireMock(
+    '../../../notifier/hail-mary.processor',
+  ).rearmHailMary as jest.Mock;
+  let logSpy: jest.SpyInstance;
+  let errorSpy: jest.SpyInstance;
+  beforeEach(() => {
+    logSpy = jest
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => undefined);
+    errorSpy = jest
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => undefined);
+    mockGetMuteState.mockResolvedValue('none');
+    mockClearMute.mockResolvedValue(true);
+    mockSetMute.mockResolvedValue({
+      from: 1_800_000_300_000,
+      until: 1_800_002_100_000,
+    });
+  });
+  afterEach(() => {
+    jest.clearAllMocks();
+    logSpy.mockRestore();
+    errorSpy.mockRestore();
+  });
+
+  const DEVICE = {
+    id: 'device-1',
+    external_id: '+910000000001',
+    role: 'field_device',
+  };
+
+  function fieldDevice() {
+    const mocks = makeMocks();
+    mocks.userService.find.mockResolvedValue(DEVICE);
+    mocks.mediaMetaDataService.createTextMedia.mockResolvedValue({
+      id: 'trigger-entity-1',
+    });
+    return mocks;
+  }
+
+  const AUDIO_ONLY_VIDEO = {
+    video: {
+      id: 'prompt-video',
+      wa_media_url: 'https://wa/prompt.mp4',
+      media_details: null,
+    },
+  };
+
+  describe('gating', () => {
+    it.each(['student', 'education_official', 'admin', undefined])(
+      'role %s texting a trigger phrase just gets the audio-only redirect',
+      async (role) => {
+        const mocks = makeMocks();
+        mocks.userService.find.mockResolvedValue({ ...DEVICE, role });
+        mocks.mediaMetaDataService.findMediaByStateTransitionId.mockResolvedValue(
+          AUDIO_ONLY_VIDEO,
+        );
+        for (const phrase of ['level5', 'timer5']) {
+          await runJob(makeTextJob(phrase), mocks);
+        }
+        expect(mockSetMute).not.toHaveBeenCalled();
+        expect(mockGetMuteState).not.toHaveBeenCalled();
+        expect(
+          mocks.mediaMetaDataService.deleteUserInboundMedia,
+        ).not.toHaveBeenCalled();
+        expect(
+          mocks.literacyLessonService.processAnswer,
+        ).not.toHaveBeenCalled();
+        expect(mockTriggerCounter).not.toHaveBeenCalled();
+        expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+          'pp.path',
+          'non-audio-redirect',
+        );
+        expect(mockSpanSetAttribute).not.toHaveBeenCalledWith(
+          'pp.trigger.kind',
+          expect.anything(),
+        );
+      },
+    );
+
+    it.each(['Level5', 'level 5', 'level13', 'timer7', 'hello'])(
+      'a field device texting %j (not an exact trigger) gets the audio-only redirect',
+      async (body) => {
+        const mocks = fieldDevice();
+        mocks.mediaMetaDataService.findMediaByStateTransitionId.mockResolvedValue(
+          AUDIO_ONLY_VIDEO,
+        );
+        await runJob(makeTextJob(body), mocks);
+        expect(mockSetMute).not.toHaveBeenCalled();
+        expect(
+          mocks.mediaMetaDataService.deleteUserInboundMedia,
+        ).not.toHaveBeenCalled();
+        expect(
+          mocks.mediaMetaDataService.findMediaByStateTransitionId,
+        ).toHaveBeenCalledWith('audio-only-request');
+        expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+          'pp.path',
+          'non-audio-redirect',
+        );
+      },
+    );
+
+    it('a voice note saying a trigger phrase is an ordinary lesson answer', async () => {
+      const mocks = fieldDevice();
+      mocks.mediaMetaDataService.findTranscripts.mockResolvedValue([
+        { text: 'level5' },
+      ]);
+      await runJob(createAudioJob(), mocks);
+      expect(
+        mocks.mediaMetaDataService.deleteUserInboundMedia,
+      ).not.toHaveBeenCalled();
+      expect(mocks.literacyLessonService.processAnswer).toHaveBeenCalledWith(
+        expect.not.objectContaining({ forced_level: expect.anything() }),
+      );
+      expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+        'pp.path',
+        'audio-reply',
+      );
+    });
+
+    it('a stale trigger is dropped by the 20 s guard before it is parsed', async () => {
+      const mocks = fieldDevice();
+      const stale = makeTextJob('level5');
+      stale.data.message.timestamp = String(Math.floor(Date.now() / 1000) - 60);
+      await runJob(stale, mocks);
+      expect(
+        mocks.mediaMetaDataService.deleteUserInboundMedia,
+      ).not.toHaveBeenCalled();
+      expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+        'pp.path',
+        'stale-skip',
+      );
+    });
+  });
+
+  describe('timerN', () => {
+    it.each([5, 10, 15, 20, 30])(
+      'timer%i sets a mute starting in N minutes and lasting 30',
+      async (minutes) => {
+        const mocks = fieldDevice();
+        await runJob(makeTextJob(`timer${String(minutes)}`), mocks);
+        expect(mockSetMute).toHaveBeenCalledTimes(1);
+        expect(mockSetMute).toHaveBeenCalledWith({
+          userId: 'device-1',
+          delayMinutes: minutes,
+          durationMinutes: 30,
+        });
+        expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+          'pp.trigger.kind',
+          'timer',
+        );
+        expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+          'pp.trigger.minutes',
+          minutes,
+        );
+        expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+          'pp.path',
+          'trigger-timer',
+        );
+        expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+          'pp.outcome',
+          'success',
+        );
+        expect(mockTriggerCounter).toHaveBeenCalledWith(1, {
+          kind: 'timer',
+          outcome: 'ok',
+        });
+      },
+    );
+
+    it('with timer-set unseeded, replies with the fallback text (never silence) and records no audit row', async () => {
+      const mocks = fieldDevice();
+      await runJob(makeTextJob('timer10'), mocks);
+      expect(
+        mocks.mediaMetaDataService.findMediaByStateTransitionId,
+      ).toHaveBeenCalledWith('timer-set');
+      expect(mocks.wabotOutbound.sendMessage).toHaveBeenCalledTimes(1);
+      expect(mocks.wabotOutbound.sendMessage).toHaveBeenCalledWith({
+        user_external_id: '+910000000001',
+        wamid: 'wamid-text-1',
+        media: [
+          {
+            type: 'text',
+            body: 'Timer set: the bot goes quiet in 10 min, for 30 min.',
+          },
+        ],
+        otel_carrier: { from: 'ctx' },
+      });
+      expect(mocks.outboundMessages.recordSent).not.toHaveBeenCalled();
+    });
+
+    it('with timer-set seeded, sends that media instead and audits it as field-device-trigger', async () => {
+      const mocks = fieldDevice();
+      mocks.mediaMetaDataService.findMediaByStateTransitionId.mockResolvedValue(
+        {
+          audio: {
+            id: 'timer-audio',
+            wa_media_url: 'https://wa/timer.ogg',
+            media_details: { mime_type: 'audio/ogg' },
+          },
+        },
+      );
+      await runJob(makeTextJob('timer5'), mocks);
+      expect(mocks.wabotOutbound.sendMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          media: [
+            {
+              type: 'audio',
+              url: 'https://wa/timer.ogg',
+              mime_type: 'audio/ogg',
+            },
+          ],
+        }),
+      );
+      expect(mocks.outboundMessages.recordSent).toHaveBeenCalledWith({
+        user_id: 'device-1',
+        user_message_id: null,
+        trigger: 'field-device-trigger',
+        items: [
+          {
+            media_metadata_id: 'timer-audio',
+            state_transition_id: 'timer-set',
+          },
+        ],
+      });
+    });
+
+    it('does not store the message, start a lesson, wipe anything or read the mute', async () => {
+      const mocks = fieldDevice();
+      await runJob(makeTextJob('timer5'), mocks);
+      expect(mocks.mediaMetaDataService.createTextMedia).not.toHaveBeenCalled();
+      expect(mocks.literacyLessonService.processAnswer).not.toHaveBeenCalled();
+      expect(
+        mocks.mediaMetaDataService.deleteUserInboundMedia,
+      ).not.toHaveBeenCalled();
+      expect(mockGetMuteState).not.toHaveBeenCalled();
+      expect(mockClearMute).not.toHaveBeenCalled();
+    });
+
+    it('fails the job (BullMQ retries) when the mute cannot be written — no "timer set" reply', async () => {
+      const mocks = fieldDevice();
+      mockSetMute.mockRejectedValue(new Error('redis down'));
+      await expect(runJob(makeTextJob('timer5'), mocks)).rejects.toThrow(
+        'redis down',
+      );
+      expect(mocks.wabotOutbound.sendMessage).not.toHaveBeenCalled();
+      expect(mockTriggerCounter).toHaveBeenCalledWith(1, {
+        kind: 'timer',
+        outcome: 'error',
+      });
+      expect(mockTriggerCounter).toHaveBeenCalledTimes(1);
+      expect(mockSpanSetAttribute).toHaveBeenCalledWith('pp.outcome', 'error');
+    });
+  });
+
+  describe('mute check', () => {
+    it.each([
+      ['a voice note', () => createAudioJob(), 'wamid-test-1'],
+      ['a text', () => makeTextJob('hello'), 'wamid-text-1'],
+      [
+        'a flow tap',
+        () => createInteractiveJob('{"answer_id":"opt-9"}'),
+        'wamid-tap-1',
+      ],
+    ])(
+      'while muted, %s is answered with mute-active and otherwise dropped',
+      async (_label, makeJob, wamid) => {
+        const mocks = fieldDevice();
+        mockGetMuteState.mockResolvedValue('muted');
+        await runJob(makeJob(), mocks);
+
+        expect(mockGetMuteState).toHaveBeenCalledWith('device-1');
+        expect(
+          mocks.mediaMetaDataService.findMediaByStateTransitionId,
+        ).toHaveBeenCalledTimes(1);
+        expect(
+          mocks.mediaMetaDataService.findMediaByStateTransitionId,
+        ).toHaveBeenCalledWith('mute-active');
+        expect(mocks.wabotOutbound.sendMessage).toHaveBeenCalledTimes(1);
+        expect(mocks.wabotOutbound.sendMessage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            wamid,
+            media: [{ type: 'text', body: 'समय पूरा हुआ। Time is up.' }],
+          }),
+        );
+        // not stored, not transcribed, not graded, no hail-mary re-arm
+        expect(
+          mocks.mediaMetaDataService.createWhatsappAudioMedia,
+        ).not.toHaveBeenCalled();
+        expect(
+          mocks.mediaMetaDataService.createTextMedia,
+        ).not.toHaveBeenCalled();
+        expect(
+          mocks.literacyLessonService.processAnswer,
+        ).not.toHaveBeenCalled();
+        expect(rearmHailMary).not.toHaveBeenCalled();
+        expect(mockMutedReplyCounter).toHaveBeenCalledWith(1);
+        expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+          'pp.mute.state',
+          'muted',
+        );
+        expect(mockSpanSetAttribute).toHaveBeenCalledWith('pp.path', 'muted');
+        expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+          'pp.outcome',
+          'success',
+        );
+      },
+    );
+
+    it.each(['none', 'pending'])(
+      'mute state %s: the voice note is a normal lesson turn',
+      async (state) => {
+        const mocks = fieldDevice();
+        mockGetMuteState.mockResolvedValue(state);
+        await runJob(createAudioJob(), mocks);
+        expect(mocks.literacyLessonService.processAnswer).toHaveBeenCalled();
+        expect(mockMutedReplyCounter).not.toHaveBeenCalled();
+        expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+          'pp.mute.state',
+          state,
+        );
+        expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+          'pp.path',
+          'audio-reply',
+        );
+      },
+    );
+
+    it('is never read for other roles — a student cannot be muted', async () => {
+      const mocks = makeMocks();
+      mockGetMuteState.mockResolvedValue('muted');
+      await runJob(createAudioJob(), mocks);
+      expect(mockGetMuteState).not.toHaveBeenCalled();
+      expect(mocks.literacyLessonService.processAnswer).toHaveBeenCalled();
+    });
+
+    it.each(['level4', 'timer15'])(
+      'a trigger sent mid-mute still runs (%s) — the mute is not consulted',
+      async (phrase) => {
+        const mocks = fieldDevice();
+        mockGetMuteState.mockResolvedValue('muted');
+        await runJob(makeTextJob(phrase), mocks);
+        expect(mockGetMuteState).not.toHaveBeenCalled();
+        expect(mockMutedReplyCounter).not.toHaveBeenCalled();
+        expect(mockTriggerCounter).toHaveBeenCalledWith(
+          1,
+          expect.objectContaining({ outcome: 'ok' }),
+        );
+      },
+    );
+  });
+
+  describe('levelN', () => {
+    it.each([2, 7, 12])(
+      'level%i wipes the previous child, starts a fresh lesson at that level and sends its prompt',
+      async (level) => {
+        const mocks = fieldDevice();
+        mocks.literacyLessonService.processAnswer.mockResolvedValue({
+          stateTransitionIds: ['word-initial'],
+          isComplete: false,
+        });
+        mocks.mediaMetaDataService.findMediaByStateTransitionId.mockResolvedValue(
+          PROMPT_TEXT_MEDIA,
+        );
+        await runJob(makeTextJob(`level${String(level)}`), mocks);
+
+        expect(
+          mocks.mediaMetaDataService.deleteUserInboundMedia,
+        ).toHaveBeenCalledWith('device-1');
+        expect(mocks.mediaMetaDataService.createTextMedia).toHaveBeenCalledWith(
+          {
+            text: `level${String(level)}`,
+            user: DEVICE,
+            media_details: { field_device_trigger: true },
+          },
+        );
+        expect(mocks.literacyLessonService.processAnswer).toHaveBeenCalledTimes(
+          1,
+        );
+        expect(mocks.literacyLessonService.processAnswer).toHaveBeenCalledWith({
+          user: DEVICE,
+          user_message_id: 'trigger-entity-1',
+          forced_level: level,
+        });
+        expect(mockClearMute).toHaveBeenCalledWith('device-1');
+        expect(rearmHailMary).toHaveBeenCalledWith(
+          expect.objectContaining({
+            user_id: 'device-1',
+            user_message_id: 'trigger-entity-1',
+          }),
+        );
+
+        // Wipe FIRST (or it would delete the trigger row), then the row, the
+        // lesson, the mute clear, the send.
+        const order = [
+          mocks.mediaMetaDataService.deleteUserInboundMedia,
+          mocks.mediaMetaDataService.createTextMedia,
+          mocks.literacyLessonService.processAnswer,
+          mockClearMute,
+          mocks.wabotOutbound.sendMessage,
+        ].map((m) => m.mock.invocationCallOrder[0]);
+        expect(order).toEqual([...order].sort((a, b) => a - b));
+
+        expect(mocks.wabotOutbound.sendMessage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            wamid: 'wamid-text-1',
+            media: [{ type: 'text', body: 'नमस्ते!' }],
+          }),
+        );
+        expect(mocks.outboundMessages.recordSent).toHaveBeenCalledWith(
+          expect.objectContaining({
+            user_id: 'device-1',
+            user_message_id: 'trigger-entity-1',
+            trigger: 'field-device-trigger',
+          }),
+        );
+        expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+          'pp.trigger.kind',
+          'level',
+        );
+        expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+          'pp.trigger.level',
+          level,
+        );
+        expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+          'pp.path',
+          'trigger-level',
+        );
+        expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+          'pp.outcome',
+          'success',
+        );
+        expect(mockTriggerCounter).toHaveBeenCalledWith(1, {
+          kind: 'level',
+          outcome: 'ok',
+        });
+      },
+    );
+
+    it('reports the wipe on the span, the counter and one log line', async () => {
+      const mocks = fieldDevice();
+      await runJob(makeTextJob('level5'), mocks);
+      expect(mockWipeCounter).toHaveBeenCalledWith(1, { outcome: 'ok' });
+      expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+        'pp.wipe.outcome',
+        'ok',
+      );
+      expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+        'pp.wipe.rows_deleted',
+        4,
+      );
+      expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+        'pp.wipe.s3_objects',
+        2,
+      );
+      expect(mockSpanSetAttribute).toHaveBeenCalledWith('pp.wipe.s3_failed', 0);
+      expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+        'pp.mute.cleared',
+        true,
+      );
+      expect(logSpy).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /^field-device wipe: user \S+ outcome=ok rows_deleted=4 s3_objects=2 s3_failed=0$/,
+        ),
+      );
+    });
+
+    it('a passage lesson (level 8+) sends its sentence text like any fresh lesson', async () => {
+      const mocks = fieldDevice();
+      mocks.literacyLessonService.processAnswer.mockResolvedValue({
+        stateTransitionIds: ['sentence-initial'],
+        isComplete: false,
+        sentenceText: 'राम घर गया।',
+      });
+      await runJob(makeTextJob('level9'), mocks);
+      expect(mocks.wabotOutbound.sendMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          media: [{ type: 'text', body: 'राम घर गया।' }],
+        }),
+      );
+    });
+
+    it('skips usage milestones — a trigger is not a lesson turn', async () => {
+      const mocks = fieldDevice();
+      await runJob(makeTextJob('level5'), mocks);
+      expect(
+        mocks.userActivityService.getTodayActiveTime,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('a wipe whose bucket deletes failed (rows kept) does not block the new lesson, and is counted', async () => {
+      const mocks = fieldDevice();
+      mocks.mediaMetaDataService.deleteUserInboundMedia.mockResolvedValue({
+        outcome: 's3_failed',
+        rows_deleted: 0,
+        s3_objects: 1,
+        s3_failed: 2,
+      });
+      await runJob(makeTextJob('level5'), mocks);
+      expect(mockWipeCounter).toHaveBeenCalledWith(1, { outcome: 's3_failed' });
+      expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+        'pp.wipe.outcome',
+        's3_failed',
+      );
+      expect(mocks.literacyLessonService.processAnswer).toHaveBeenCalledWith(
+        expect.objectContaining({ forced_level: 5 }),
+      );
+      expect(mocks.wabotOutbound.sendMessage).toHaveBeenCalled();
+      expect(mockTriggerCounter).toHaveBeenCalledWith(1, {
+        kind: 'level',
+        outcome: 'ok',
+      });
+    });
+
+    it('a wipe that throws is logged as an error and counted, and the lesson still starts', async () => {
+      const mocks = fieldDevice();
+      mocks.mediaMetaDataService.deleteUserInboundMedia.mockRejectedValue(
+        new Error('db down'),
+      );
+      await runJob(makeTextJob('level5'), mocks);
+      expect(mockWipeCounter).toHaveBeenCalledWith(1, { outcome: 'error' });
+      expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+        'pp.wipe.outcome',
+        'error',
+      );
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('field-device wipe FAILED'),
+      );
+      expect(mocks.literacyLessonService.processAnswer).toHaveBeenCalled();
+      expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+        'pp.outcome',
+        'success',
+      );
+    });
+
+    it('fails the job when the lesson cannot start; the mute is left alone and nothing is sent', async () => {
+      const mocks = fieldDevice();
+      mocks.literacyLessonService.processAnswer.mockRejectedValue(
+        new Error('no words'),
+      );
+      await expect(runJob(makeTextJob('level5'), mocks)).rejects.toThrow(
+        'no words',
+      );
+      expect(mockClearMute).not.toHaveBeenCalled();
+      expect(mocks.wabotOutbound.sendMessage).not.toHaveBeenCalled();
+      expect(mockTriggerCounter).toHaveBeenCalledWith(1, {
+        kind: 'level',
+        outcome: 'error',
+      });
+      expect(mockTriggerCounter).toHaveBeenCalledTimes(1);
+    });
+
+    it('a BullMQ retry simply runs again: the wipe removes the failed attempt (no cleanupPartialState)', async () => {
+      const mocks = fieldDevice();
+      const retry = makeTextJob('level5');
+      (retry as { attemptsMade: number }).attemptsMade = 1;
+      await runJob(retry, mocks);
+      expect(
+        mocks.mediaMetaDataService.deleteUserInboundMedia,
+      ).toHaveBeenCalledTimes(1);
+      expect(
+        mocks.literacyLessonService.cleanupPartialState,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('never consults onboarding — a field device has no consent or birth year', async () => {
+      const mocks = fieldDevice();
+      mocks.userService.isOnboarded.mockReturnValue(false);
+      await runJob(makeTextJob('level5'), mocks);
+      expect(mocks.userService.isOnboarded).not.toHaveBeenCalled();
+      expect(mocks.onboardingService.handleTurn).not.toHaveBeenCalled();
+    });
   });
 });

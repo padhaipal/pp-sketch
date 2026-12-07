@@ -340,3 +340,13 @@ the stored history starts. Days without activity are 0 up to the newest
 finished nightly (`usage-history:last-run`: latest `test_runs` row with
 status `ok`; its rows are dated the IST day it started). 404 for an unknown
 or malformed id, 400 for a bad range.
+
+
+## 2026-12: role `field_device`
+
+Added to `USER_ROLES` (see `src/docs/field-devices.md`). `CONSOLE_ROLES` =
+`STAFF_ROLES` + `field_device` (what the onboarding console lists and
+opens). `StaffCreateDto` gains optional `role` (`education_official` |
+`field_device`); `name` and `geo_entity_id` become optional in the DTO and
+are enforced by the controller for staff. `CreateStaffOptions.geo_entity_id`
+/ `role_title` are nullable and it takes an optional `role`.
