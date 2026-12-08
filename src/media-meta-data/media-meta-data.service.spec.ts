@@ -2575,7 +2575,9 @@ describe('MediaMetaDataService.recordWhatsappUpload / markMediaFailed', () => {
   it('markMediaFailed with a failure: records the cause and drops the stid cache', async () => {
     const dsQuery = jest
       .fn()
-      .mockResolvedValue([{ state_transition_id: 'ा-image-letterImage-correct' }]);
+      .mockResolvedValue([
+        { state_transition_id: 'ा-image-letterImage-correct' },
+      ]);
     const del = jest.fn();
     const { service, repo } = makeService({
       dsQuery,

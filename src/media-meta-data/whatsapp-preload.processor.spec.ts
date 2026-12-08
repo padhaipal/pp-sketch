@@ -30,7 +30,10 @@ const PNG = Buffer.from(
 );
 
 // Smallest buffer the media-format gate accepts as MP3 (ID3 tag header).
-const MP3 = Buffer.concat([Buffer.from('ID3\x04\x00', 'latin1'), Buffer.alloc(32)]);
+const MP3 = Buffer.concat([
+  Buffer.from('ID3\x04\x00', 'latin1'),
+  Buffer.alloc(32),
+]);
 
 function makeJob(
   data: Partial<WhatsappPreloadJobDto> & {
@@ -834,7 +837,11 @@ describe('processWhatsappPreloadJob — owner external_id pass-through', () => {
 // ─── media-format gate ───────────────────────────────────────────────────────
 
 describe('processWhatsappPreloadJob — media-format gate', () => {
-  function setup(opts: { buffer: Buffer; content_type: string; media_type: string }) {
+  function setup(opts: {
+    buffer: Buffer;
+    content_type: string;
+    media_type: string;
+  }) {
     const entity = {
       id: 'mm-1',
       rolled_back: false,
@@ -844,7 +851,10 @@ describe('processWhatsappPreloadJob — media-format gate', () => {
     };
     const repo = makeRepo({ findOneBy: jest.fn().mockResolvedValue(entity) });
     const bucket = makeBucket(
-      jest.fn().mockResolvedValue({ buffer: opts.buffer, content_type: opts.content_type }),
+      jest.fn().mockResolvedValue({
+        buffer: opts.buffer,
+        content_type: opts.content_type,
+      }),
     );
     const upload = jest.fn().mockResolvedValue({ wa_media_url: 'wa-1' });
     const wabot = makeWabot(upload);
@@ -853,7 +863,9 @@ describe('processWhatsappPreloadJob — media-format gate', () => {
   }
 
   async function cmykJpeg(): Promise<Buffer> {
-    return sharp({ create: { width: 64, height: 64, channels: 3, background: '#a0522d' } })
+    return sharp({
+      create: { width: 64, height: 64, channels: 3, background: '#a0522d' },
+    })
       .toColourspace('cmyk')
       .jpeg()
       .toBuffer();
@@ -904,7 +916,11 @@ describe('processWhatsappPreloadJob — media-format gate', () => {
 
     expect(upload).toHaveBeenCalled();
     expect(svc.markMediaFailed).not.toHaveBeenCalled();
-    expect(svc.recordWhatsappUpload).toHaveBeenCalledWith('mm-1', 'wa-1', false);
+    expect(svc.recordWhatsappUpload).toHaveBeenCalledWith(
+      'mm-1',
+      'wa-1',
+      false,
+    );
   });
 
   it('valid media passes the gate and uploads', async () => {

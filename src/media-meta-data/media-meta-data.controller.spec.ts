@@ -1042,12 +1042,22 @@ describe('MediaMetaDataController.uploadStaticMedia — media-format guard', () 
     const { ctrl } = makeController({ mediaSvc: { uploadStaticMedia } });
 
     const files = [
-      { buffer: cmyk, mimetype: 'image/jpeg', size: cmyk.length, originalname: 'ा.jpg' },
+      {
+        buffer: cmyk,
+        mimetype: 'image/jpeg',
+        size: cmyk.length,
+        originalname: 'ा.jpg',
+      },
     ] as Express.Multer.File[];
 
     await expect(
       ctrl.uploadStaticMedia(files, {
-        items: JSON.stringify([{ state_transition_id: 'ा-image-letterImage-correct', media_type: 'image' }]),
+        items: JSON.stringify([
+          {
+            state_transition_id: 'ा-image-letterImage-correct',
+            media_type: 'image',
+          },
+        ]),
       }),
     ).rejects.toThrow(/files\[0\] "ा\.jpg": image is CMYK/);
     expect(uploadStaticMedia).not.toHaveBeenCalled();
@@ -1058,19 +1068,35 @@ describe('MediaMetaDataController.uploadStaticMedia — media-format guard', () 
 
 describe('MediaMetaDataController.reportDeliveryRejected', () => {
   const ID = '85c82f40-e878-431f-9332-58a5db5ec400';
-  const body = { code: 131053, failures: 3, users: 2, detail: 'Media upload error' };
+  const body = {
+    code: 131053,
+    failures: 3,
+    users: 2,
+    detail: 'Media upload error',
+  };
 
   it('marks a live row failed with the WhatsApp cause', async () => {
     const markMediaFailed = jest.fn();
     const repo = makeRepo();
-    repo.findOneBy.mockResolvedValue({ id: ID, status: 'ready', rolled_back: false });
+    repo.findOneBy.mockResolvedValue({
+      id: ID,
+      status: 'ready',
+      rolled_back: false,
+    });
     const { ctrl } = makeController({ mediaSvc: { markMediaFailed }, repo });
 
-    await expect(ctrl.reportDeliveryRejected(ID, body)).resolves.toEqual({ status: 'failed' });
+    await expect(ctrl.reportDeliveryRejected(ID, body)).resolves.toEqual({
+      status: 'failed',
+    });
     expect(markMediaFailed).toHaveBeenCalledWith(ID, {
       source: 'delivery-rejected',
       reasons: [expect.stringMatching(/131053.*3 failed sends across 2 users/)],
-      details: { code: 131053, failures: 3, users: 2, detail: 'Media upload error' },
+      details: {
+        code: 131053,
+        failures: 3,
+        users: 2,
+        detail: 'Media upload error',
+      },
     });
   });
 
@@ -1083,23 +1109,29 @@ describe('MediaMetaDataController.reportDeliveryRejected', () => {
       const repo = makeRepo();
       repo.findOneBy.mockResolvedValue(row);
       const { ctrl } = makeController({ mediaSvc: { markMediaFailed }, repo });
-      await expect(ctrl.reportDeliveryRejected(ID, body)).resolves.toEqual({ status: 'unchanged' });
+      await expect(ctrl.reportDeliveryRejected(ID, body)).resolves.toEqual({
+        status: 'unchanged',
+      });
     }
     expect(markMediaFailed).not.toHaveBeenCalled();
   });
 
   it('validates id and counts', async () => {
     const { ctrl } = makeController({});
-    await expect(ctrl.reportDeliveryRejected('nope', body)).rejects.toThrow(BadRequestException);
-    await expect(ctrl.reportDeliveryRejected(ID, { ...body, users: 0 })).rejects.toThrow(
+    await expect(ctrl.reportDeliveryRejected('nope', body)).rejects.toThrow(
       BadRequestException,
     );
+    await expect(
+      ctrl.reportDeliveryRejected(ID, { ...body, users: 0 }),
+    ).rejects.toThrow(BadRequestException);
   });
 
   it('404s an unknown id', async () => {
     const repo = makeRepo();
     repo.findOneBy.mockResolvedValue(null);
     const { ctrl } = makeController({ repo });
-    await expect(ctrl.reportDeliveryRejected(ID, body)).rejects.toThrow(NotFoundException);
+    await expect(ctrl.reportDeliveryRejected(ID, body)).rejects.toThrow(
+      NotFoundException,
+    );
   });
 });
