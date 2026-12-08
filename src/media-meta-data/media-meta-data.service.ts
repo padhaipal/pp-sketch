@@ -938,6 +938,7 @@ export class MediaMetaDataService {
         // Mirrors the STT direction (transcript rows link to their source
         // audio): TTS audio links to its source text row when one exists.
         input_media_id: item.input_media_id ?? null,
+        media_details: item.sendable === false ? { sendable: false } : null,
         generation_request_json: {
           script_text: item.script_text,
           state_transition_id: item.state_transition_id ?? null,
@@ -1422,6 +1423,7 @@ export class MediaMetaDataService {
       state_transition_id: string | null;
       script_text: string;
       input_media_id: string;
+      sendable?: boolean;
     }> = [];
 
     entities.push(
@@ -1517,9 +1519,9 @@ export class MediaMetaDataService {
         }),
       );
       const explanationId = uuid();
-      // Explanation reaches the student as TTS audio only: the text row is
-      // the TTS source + dashboard display, never sent (sendable=false). If
-      // TTS fails, ops flips it on from the dashboard.
+      // Explanation reaches the student as TEXT only (2026-12): the TTS
+      // audio is still generated (optionality) but written sendable=false,
+      // so a TTS failure (e.g. ElevenLabs quota) never drops the explanation.
       entities.push(
         this.mediaRepo.create({
           id: explanationId,
@@ -1533,16 +1535,17 @@ export class MediaMetaDataService {
           media_details: {
             role: 'explanation',
             model: provenance.model,
-            sendable: false,
           },
         }),
       );
-      // The only TTS in the family — delivered via
-      // `${optionId}-comprehension-complete`.
+      // The only TTS in the family — stored under
+      // `${optionId}-comprehension-complete` but muted (sendable=false);
+      // switch delivery to audio by flipping both rows' flags.
       ttsItems.push({
         state_transition_id: comprehensionCompleteStid(optionId),
         script_text: option.explanation.text,
         input_media_id: explanationId,
+        sendable: false,
       });
     }
 

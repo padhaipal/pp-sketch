@@ -38,11 +38,14 @@ import {
   processElevenlabsGenerateJob,
 } from './outbound.service';
 
-type RepoMock = { update: jest.Mock };
+type RepoMock = { update: jest.Mock; findOne: jest.Mock };
 type BucketMock = { stream: jest.Mock };
 
 function makeRepo(): RepoMock {
-  return { update: jest.fn().mockResolvedValue({ affected: 1 }) };
+  return {
+    update: jest.fn().mockResolvedValue({ affected: 1 }),
+    findOne: jest.fn().mockResolvedValue({ id: 'mm-1', media_details: null }),
+  };
 }
 function makeBucket(): BucketMock {
   return { stream: jest.fn().mockResolvedValue('s3/key.mp3') };
@@ -137,6 +140,37 @@ describe('processElevenlabsGenerateJob — 200 OK', () => {
       otel_carrier: { traceparent: 'tp' },
     });
     expect(mockSpanEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('merges into existing media_details — keeps sendable=false set at creation', async () => {
+    global.fetch = jest.fn().mockResolvedValue(
+      fakeResponse({
+        ok: true,
+        body: {},
+        headers: { 'content-length': '10' },
+      }),
+    );
+    const repo = makeRepo();
+    repo.findOne.mockResolvedValue({
+      id: 'mm-1',
+      media_details: { sendable: false },
+    });
+
+    await processElevenlabsGenerateJob(
+      makeJob(),
+      makeBucket() as unknown as MediaBucketService,
+      repo as unknown as Repository<MediaMetaDataEntity>,
+    );
+
+    expect(repo.update).toHaveBeenCalledWith('mm-1', {
+      s3_key: 's3/key.mp3',
+      media_details: {
+        sendable: false,
+        mime_type: 'audio/mpeg',
+        byte_size: 10,
+      },
+      status: 'queued',
+    });
   });
 
   it('uses caller-supplied voice_id (URL-encoded) and forwards all optional TTS params', async () => {
@@ -344,6 +378,7 @@ describe('processElevenlabsGenerateJob — exact request shape + log messages', 
     } as never;
     const mediaRepo = {
       update: jest.fn().mockResolvedValue({ affected: 1 }),
+      findOne: jest.fn().mockResolvedValue(null),
     } as never;
     await processElevenlabsGenerateJob(
       makeJob({ script_text: 'hi' }),
@@ -367,6 +402,7 @@ describe('processElevenlabsGenerateJob — exact request shape + log messages', 
     } as never;
     const mediaRepo = {
       update: jest.fn().mockResolvedValue({ affected: 1 }),
+      findOne: jest.fn().mockResolvedValue(null),
     } as never;
     await processElevenlabsGenerateJob(
       makeJob({ script_text: 'hi' }),
@@ -391,6 +427,7 @@ describe('processElevenlabsGenerateJob — exact request shape + log messages', 
     }) as never;
     const mediaRepo = {
       update: jest.fn().mockResolvedValue({ affected: 1 }),
+      findOne: jest.fn().mockResolvedValue(null),
     } as never;
     await expect(
       processElevenlabsGenerateJob(
@@ -414,6 +451,7 @@ describe('processElevenlabsGenerateJob — exact request shape + log messages', 
     }) as never;
     const mediaRepo = {
       update: jest.fn().mockResolvedValue({ affected: 1 }),
+      findOne: jest.fn().mockResolvedValue(null),
     } as never;
     const job = makeJob(
       { script_text: 'hi' },
@@ -439,7 +477,10 @@ describe('processElevenlabsGenerateJob — exact request shape + log messages', 
       status: 502,
       text: async () => 'upstream down',
     }) as never;
-    const mediaRepo = { update: jest.fn() } as never;
+    const mediaRepo = {
+      update: jest.fn(),
+      findOne: jest.fn().mockResolvedValue(null),
+    } as never;
     const job = makeJob(
       { script_text: 'hi' },
       { attemptsMade: 0, attempts: 3 },
@@ -464,7 +505,10 @@ describe('processElevenlabsGenerateJob — exact request shape + log messages', 
       status: 399,
       text: async () => 'odd',
     }) as never;
-    const mediaRepo = { update: jest.fn() } as never;
+    const mediaRepo = {
+      update: jest.fn(),
+      findOne: jest.fn().mockResolvedValue(null),
+    } as never;
     const job = makeJob(
       { script_text: 'hi' },
       { attemptsMade: 0, attempts: 3 },

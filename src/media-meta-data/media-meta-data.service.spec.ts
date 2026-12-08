@@ -3195,10 +3195,10 @@ describe('createLlmGeneratedMedia', () => {
       expect(explanation.state_transition_id).toBe(
         `${explanation.input_media_id as string}-comprehension-complete`,
       );
-      // Delivered as TTS audio only — the text row is never sent.
+      // Delivered as text — the text row is sendable.
       expect(
         (explanation.media_details as { sendable?: boolean }).sendable,
-      ).toBe(false);
+      ).toBeUndefined();
     }
 
     const flow = saved.find((e) => e.media_type === 'flow')!;
@@ -3244,6 +3244,8 @@ describe('createLlmGeneratedMedia', () => {
       expect(audio.state_transition_id).toBe(
         `${explanation.input_media_id as string}-comprehension-complete`,
       );
+      // Audio generated but muted — text is the delivery.
+      expect(audio.media_details).toEqual({ sendable: false });
     }
   });
 
