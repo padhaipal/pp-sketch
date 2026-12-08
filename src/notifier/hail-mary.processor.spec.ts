@@ -314,7 +314,12 @@ describe('processHailMaryJob — happy + media tolerance', () => {
     expect(wabot.sendNotification).toHaveBeenCalledTimes(1);
     const [args] = (wabot.sendNotification as jest.Mock).mock.calls[0];
     expect(args.media).toEqual([
-      { type: 'video', url: 'https://wa/v.mp4', mime_type: 'video/mp4' },
+      {
+        type: 'video',
+        url: 'https://wa/v.mp4',
+        mime_type: 'video/mp4',
+        state_transition_id: 'hail-mary',
+      },
       { type: 'text', body: 'good job' },
     ]);
   });

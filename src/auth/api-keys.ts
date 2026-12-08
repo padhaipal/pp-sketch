@@ -16,10 +16,12 @@ export const API_KEY_ENV: Readonly<Record<ApiCaller, string>> = {
 };
 
 // Routes a caller may reach. `null` = everything that is not @Public(). wabot
-// only ever posts inbound WhatsApp turns, so its key opens nothing else.
+// posts inbound WhatsApp turns and reports media WhatsApp refuses to deliver;
+// its key opens nothing else.
 const CALLER_ROUTES: Readonly<Record<ApiCaller, RegExp | null>> = {
   dashboard: null,
-  wabot: /^\/wabot\/inbound\/?$/,
+  wabot:
+    /^\/(wabot\/inbound|media-meta-data\/[0-9a-f-]{36}\/delivery-rejected)\/?$/i,
 };
 
 export type ApiKeyRejection = 'missing' | 'invalid' | 'forbidden_route';

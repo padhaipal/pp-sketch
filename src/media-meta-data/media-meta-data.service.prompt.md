@@ -450,3 +450,11 @@ graded scores, onboarding and outbound audit rows. Any failed bucket delete →
 the rows are kept and the outcome is `s3_failed`. Returns
 `{ outcome: 'ok' | 'empty' | 's3_failed', rows_deleted, s3_objects, s3_failed }`.
 Note `dataSource.query` answers a DELETE with `[rows, rowCount]`.
+
+## markMediaFailed(id, failure?)
+
+No `failure` → plain `status='failed'` (legacy callers). With a `MediaFailure`
+(`source: 'whatsapp-upload'|'format-check'|'delivery-rejected'`, reasons, details):
+single UPDATE sets status 'failed' and merges `{failure: {...failure, at}}` into
+media_details, drops the `media:stid:<stid>` cache so lessons stop selecting it,
+logs WARN `markMediaFailed: media=… stid=… source=… reasons=…`.

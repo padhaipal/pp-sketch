@@ -360,6 +360,8 @@ describe('appendMediaItems', () => {
       type: 'video',
       url: 'wa-v',
       mime_type: 'video/mp4',
+      media_metadata_id: 'v',
+      state_transition_id: 'stid-1',
     });
     expect(items).toContainEqual({ type: 'text', body: 'शाबाश' });
     expect(records.map((r) => r.media_metadata_id)).toEqual([
@@ -379,7 +381,12 @@ describe('appendMediaItems', () => {
       image: { id: 'i', wa_media_url: 'https://wa/i.png', media_details: null },
     } as any);
     expect(items).toEqual([
-      { type: 'image', url: 'https://wa/i.png', mime_type: undefined },
+      {
+        type: 'image',
+        url: 'https://wa/i.png',
+        mime_type: undefined,
+        media_metadata_id: 'i',
+      },
     ]);
   });
 
@@ -764,7 +771,13 @@ describe('sendStidOrFallbackText', () => {
     expect(t.wabotOutbound.sendMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         media: [
-          { type: 'video', url: 'https://wa/mute.mp4', mime_type: 'video/mp4' },
+          {
+            type: 'video',
+            url: 'https://wa/mute.mp4',
+            mime_type: 'video/mp4',
+            media_metadata_id: 'mute-video',
+            state_transition_id: 'mute-active',
+          },
           { type: 'text', body: 'बाद में मिलते हैं' },
         ],
       }),

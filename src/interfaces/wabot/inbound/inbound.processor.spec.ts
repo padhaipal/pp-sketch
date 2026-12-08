@@ -2530,7 +2530,13 @@ describe('processWabotInboundJob — parent onboarding gate', () => {
     expect(mocks.wabotOutbound.sendMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         media: [
-          { type: 'video', url: 'https://wa/prompt.mp4', mime_type: undefined },
+          {
+            type: 'video',
+            url: 'https://wa/prompt.mp4',
+            mime_type: undefined,
+            media_metadata_id: 'prompt-video',
+            state_transition_id: 'onboarding-ask-consent',
+          },
         ],
       }),
     );
@@ -2558,7 +2564,13 @@ describe('processWabotInboundJob — parent onboarding gate', () => {
     await runJob(job, mocks);
     const media = mocks.wabotOutbound.sendMessage.mock.calls[0][0].media;
     expect(media).toEqual([
-      { type: 'video', url: 'https://wa/prompt.mp4', mime_type: undefined },
+      {
+        type: 'video',
+        url: 'https://wa/prompt.mp4',
+        mime_type: undefined,
+        media_metadata_id: 'prompt-video',
+        state_transition_id: 'onboarding-complete',
+      },
       { type: 'text', body: 'referral link' },
       { type: 'text', body: 'राम घर जाता है।' },
     ]);
@@ -2975,6 +2987,8 @@ describe('processWabotInboundJob — field-device triggers', () => {
               type: 'audio',
               url: 'https://wa/timer.ogg',
               mime_type: 'audio/ogg',
+              media_metadata_id: 'timer-audio',
+              state_transition_id: 'timer-set',
             },
           ],
         }),

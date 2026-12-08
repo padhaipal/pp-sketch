@@ -53,6 +53,8 @@ export async function resolveMorningUpdateIntroMedia(
         {
           type: 'video',
           url: introVideo.wa_media_url!,
+          media_metadata_id: introVideo.id,
+          state_transition_id: 'morning_notification_message',
           mime_type: (introVideo.media_details as { mime_type?: string } | null)
             ?.mime_type,
         },
@@ -71,6 +73,8 @@ export async function resolveMorningUpdateIntroMedia(
         {
           type: 'image',
           url: introImage.wa_media_url!,
+          media_metadata_id: introImage.id,
+          state_transition_id: 'morning_notification_message',
           mime_type: (introImage.media_details as { mime_type?: string } | null)
             ?.mime_type,
         },

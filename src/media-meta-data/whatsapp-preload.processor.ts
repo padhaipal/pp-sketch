@@ -9,6 +9,11 @@ import { WabotOutboundService } from '../interfaces/wabot/outbound/outbound.serv
 import type { MediaMetaDataService } from './media-meta-data.service';
 import { WhatsappPreloadJobDto } from './media-meta-data.dto';
 import { startChildSpan, injectCarrier } from '../otel/otel';
+import {
+  inspectMediaFormat,
+  isCheckedMediaType,
+  summariseFormatResult,
+} from './media-format.validator';
 
 const logger = new Logger('WhatsappPreloadProcessor');
 
@@ -72,6 +77,37 @@ export async function processWhatsappPreloadJob(
 
     // 4. Determine WhatsApp media type
     const media_type = entity.media_type;
+
+    // 4a. Last gate before WhatsApp: every pipeline (dashboard uploads,
+    // HeyGen, ElevenLabs, rendered images) funnels through here. WhatsApp's
+    // /media hands back an id even for bytes it cannot deliver, so a bad file
+    // would otherwise go live and fail every send with 131053.
+    //   - first upload: take the row out of service with the reasons.
+    //   - reload of a row already in service: only log. Existing media is
+    //     reviewed by the one-off media-format-sweep, not silently disabled
+    //     by a background job.
+    if (isCheckedMediaType(media_type)) {
+      const format = await inspectMediaFormat(buffer, content_type, media_type);
+      span.setAttribute('media.format_ok', format.ok);
+      if (!format.ok) {
+        const summary = summariseFormatResult(format);
+        if (!reload) {
+          logger.error(
+            `media-format rejected ${media_metadata_id} (${media_type}, stid=${entity.state_transition_id ?? 'null'}): ${summary}`,
+          );
+          await mediaMetaDataService.markMediaFailed(media_metadata_id, {
+            source: 'format-check',
+            reasons: format.reasons,
+            details: { ...format.details },
+          });
+          span.end();
+          return;
+        }
+        logger.warn(
+          `media-format: live media ${media_metadata_id} (${media_type}, stid=${entity.state_transition_id ?? 'null'}) fails checks, reloading anyway: ${summary}`,
+        );
+      }
+    }
 
     // 4b. Resolve the owner's external id for user-scoped media so wabot can
     // prefix-gate its load-test stub (library media has no user → real

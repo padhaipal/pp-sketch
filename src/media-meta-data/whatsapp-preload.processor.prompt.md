@@ -24,9 +24,14 @@ processJob(job)
 
 4.) Determine the WhatsApp media_type from the media_metadata row's media_type field ('audio', 'video', 'image', or 'sticker').
 
+4a.) Format gate (all sources: dashboard, HeyGen, ElevenLabs, rendered images): run media-format.validator.ts/inspectMediaFormat(buffer, content_type, media_type). WhatsApp's /media upload accepts bytes it cannot deliver (fails later as 131053), so this is the last place to stop them.
+    * span attribute media.format_ok.
+    * Fails on a first upload: log ERROR `media-format rejected …`, markMediaFailed(id, {source:'format-check', reasons, details}), end the span, complete the job (no upload, no retry).
+    * Fails on a reload (row already live): log WARN and upload anyway — taking live media out of service is the sweep's / delivery-rejected's job.
+
 5.) Call src/interfaces/wabot/outbound/outbound.service.ts/uploadMedia(buffer, content_type, media_type, injectCarrier(span)).
     * On success: extract wa_media_url from the response.
-    * If uploadMedia() throws with a 4XX error: log ERROR, update media_metadata status = 'failed', end the span, fail the job (no retry — client error).
+    * If uploadMedia() throws with a 4XX error: log ERROR, markMediaFailed(id), end the span, fail the job (no retry — client error).
     * If uploadMedia() throws with a 5XX error: log WARN, end the span, fail the job (BullMQ retries with backoff).
 
 6.) Update the media_metadata row (single update):

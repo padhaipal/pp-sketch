@@ -124,7 +124,12 @@ describe('resolveMorningUpdateIntroMedia', () => {
     const out = await resolveMorningUpdateIntroMedia(svc);
 
     expect(out?.items).toEqual([
-      { type: 'video', url: 'https://v', mime_type: 'video/mp4' },
+      {
+        type: 'video',
+        url: 'https://v',
+        mime_type: 'video/mp4',
+        state_transition_id: 'morning_notification_message',
+      },
     ]);
     expect(out?.records).toEqual([
       {
@@ -147,7 +152,12 @@ describe('resolveMorningUpdateIntroMedia', () => {
     const out = await resolveMorningUpdateIntroMedia(svc);
 
     expect(out?.items).toEqual([
-      { type: 'image', url: 'https://i', mime_type: 'image/png' },
+      {
+        type: 'image',
+        url: 'https://i',
+        mime_type: 'image/png',
+        state_transition_id: 'morning_notification_message',
+      },
     ]);
   });
 
@@ -164,7 +174,12 @@ describe('resolveMorningUpdateIntroMedia', () => {
     );
     const out = await resolveMorningUpdateIntroMedia(svc);
     expect(out?.items).toEqual([
-      { type: 'image', url: 'https://i', mime_type: undefined },
+      {
+        type: 'image',
+        url: 'https://i',
+        mime_type: undefined,
+        state_transition_id: 'morning_notification_message',
+      },
     ]);
   });
 });
@@ -742,7 +757,12 @@ describe('triggerMorningUpdateForUser — span + log + error path', () => {
     );
     const enqueued = mockQueueAdd.mock.calls[0][1] as MorningUpdateSendJobData;
     expect(enqueued.media).toEqual([
-      { type: 'video', url: 'wa://v1', mime_type: 'video/mp4' },
+      {
+        type: 'video',
+        url: 'wa://v1',
+        mime_type: 'video/mp4',
+        state_transition_id: 'morning_notification_message',
+      },
     ]);
   });
 
@@ -759,7 +779,12 @@ describe('triggerMorningUpdateForUser — span + log + error path', () => {
     );
     const enqueued = mockQueueAdd.mock.calls[0][1] as MorningUpdateSendJobData;
     expect(enqueued.media).toEqual([
-      { type: 'image', url: 'wa://i1', mime_type: 'image/png' },
+      {
+        type: 'image',
+        url: 'wa://i1',
+        mime_type: 'image/png',
+        state_transition_id: 'morning_notification_message',
+      },
     ]);
   });
 });

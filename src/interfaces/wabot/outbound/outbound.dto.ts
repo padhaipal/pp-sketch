@@ -41,6 +41,11 @@ export interface OutboundMediaItem {
   body?: string;
   // Optional MIME type hint (informational).
   mime_type?: string;
+  // Observability only: wabot logs these against the reply wamid so a later
+  // WhatsApp 'failed' status names the media row (and can auto-disable it via
+  // POST /media-meta-data/:id/delivery-rejected).
+  media_metadata_id?: string;
+  state_transition_id?: string;
   // Required when type === 'flow'.
   flow?: OutboundFlowData;
 }

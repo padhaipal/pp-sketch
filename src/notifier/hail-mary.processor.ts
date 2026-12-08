@@ -260,7 +260,15 @@ function appendMediaItems(
     } else {
       const mime_type = (entity.media_details as { mime_type?: string } | null)
         ?.mime_type;
-      items.push({ type, url: entity.wa_media_url!, mime_type });
+      items.push({
+        type,
+        url: entity.wa_media_url!,
+        mime_type,
+        media_metadata_id: entity.id,
+        ...(stateTransitionId
+          ? { state_transition_id: stateTransitionId }
+          : {}),
+      });
     }
     if (records) {
       records.push({
