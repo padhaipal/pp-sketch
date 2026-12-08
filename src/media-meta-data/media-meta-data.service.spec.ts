@@ -2571,6 +2571,34 @@ describe('MediaMetaDataService.recordWhatsappUpload / markMediaFailed', () => {
     expect(repo.update).toHaveBeenCalledTimes(1);
     expect(repo.update).toHaveBeenCalledWith('mm-1', { status: 'failed' });
   });
+
+  it('markMediaFailed with a failure: records the cause and drops the stid cache', async () => {
+    const dsQuery = jest
+      .fn()
+      .mockResolvedValue([{ state_transition_id: 'ा-image-letterImage-correct' }]);
+    const del = jest.fn();
+    const { service, repo } = makeService({
+      dsQuery,
+      cache: { get: jest.fn(), set: jest.fn(), del },
+    });
+
+    await service.markMediaFailed('mm-1', {
+      source: 'format-check',
+      reasons: ['image is CMYK'],
+    });
+
+    expect(repo.update).not.toHaveBeenCalled();
+    const [sql, params] = dsQuery.mock.calls[0] as [string, unknown[]];
+    expect(sql).toMatch(/SET status = 'failed'/);
+    expect(sql).toMatch(/jsonb_build_object\('failure'/);
+    expect(params[0]).toBe('mm-1');
+    expect(JSON.parse(params[1] as string)).toEqual({
+      source: 'format-check',
+      reasons: ['image is CMYK'],
+      at: expect.any(String),
+    });
+    expect(del).toHaveBeenCalledWith('media:stid:ा-image-letterImage-correct');
+  });
 });
 
 // ─── drill-word auto-create on lookup miss ───────────────────────────────────

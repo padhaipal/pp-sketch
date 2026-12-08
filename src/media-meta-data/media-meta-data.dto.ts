@@ -81,6 +81,17 @@ export interface MediaMetaData {
 // compare, no cast, so a garbage value can never throw in the hot path.
 export const SENDABLE_SQL = `COALESCE(media_details->>'sendable', 'true') <> 'false'`;
 
+// Why a row was taken out of service (stored under media_details.failure).
+//   whatsapp-upload    WhatsApp's /media upload answered 4XX
+//   format-check       the bytes fail media-format.validator (e.g. CMYK JPEG)
+//   delivery-rejected  WhatsApp accepted the upload but repeatedly failed to
+//                      deliver it (131053), reported by wabot
+export interface MediaFailure {
+  source: 'whatsapp-upload' | 'format-check' | 'delivery-rejected';
+  reasons: string[];
+  details?: Record<string, unknown>;
+}
+
 // ─── Response DTOs ────────────────────────────────────────────────────────────
 
 export interface DashboardTranscriptResponse {

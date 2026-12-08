@@ -141,7 +141,12 @@ async function buildUserMedia(
         notificationVideos[
           Math.floor(Math.random() * notificationVideos.length)
         ];
-      media.push({ type: 'video', url: chosenVideo.wa_media_url });
+      media.push({
+        type: 'video',
+        url: chosenVideo.wa_media_url,
+        media_metadata_id: chosenVideo.id,
+        state_transition_id: 'evening_notification_message',
+      });
       records.push({
         media_metadata_id: chosenVideo.id,
         state_transition_id: 'evening_notification_message',
@@ -205,7 +210,15 @@ function appendMediaItems(
     } else {
       const mime_type = (entity.media_details as { mime_type?: string } | null)
         ?.mime_type;
-      items.push({ type, url: entity.wa_media_url!, mime_type });
+      items.push({
+        type,
+        url: entity.wa_media_url!,
+        mime_type,
+        media_metadata_id: entity.id,
+        ...(stateTransitionId
+          ? { state_transition_id: stateTransitionId }
+          : {}),
+      });
     }
     if (records) {
       records.push({

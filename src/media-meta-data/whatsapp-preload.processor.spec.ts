@@ -2,7 +2,10 @@ process.env.LOG_PII_HMAC_KEY =
   '0000000000000000000000000000000000000000000000000000000000000000';
 
 const mockSpanEnd = jest.fn();
-const mockStartChildSpan = jest.fn(() => ({ end: mockSpanEnd }));
+const mockStartChildSpan = jest.fn(() => ({
+  end: mockSpanEnd,
+  setAttribute: jest.fn(),
+}));
 const mockInjectCarrier = jest.fn(() => ({ traceparent: 'tp' }));
 jest.mock('../otel/otel', () => ({
   startChildSpan: (...args: unknown[]) => mockStartChildSpan(...args),
@@ -17,7 +20,17 @@ import type { MediaBucketService } from '../interfaces/media-bucket/outbound/out
 import type { WabotOutboundService } from '../interfaces/wabot/outbound/outbound.service';
 import type { MediaMetaDataService } from './media-meta-data.service';
 import type { WhatsappPreloadJobDto } from './media-meta-data.dto';
+import sharp from 'sharp';
 import { processWhatsappPreloadJob } from './whatsapp-preload.processor';
+
+// Real 16×16 sRGB PNG: the media-format gate decodes images.
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAGUlEQVR4nGM4UWNDEmIY1VAzGkonhmvSAACxhIAQywj2cAAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+// Smallest buffer the media-format gate accepts as MP3 (ID3 tag header).
+const MP3 = Buffer.concat([Buffer.from('ID3\x04\x00', 'latin1'), Buffer.alloc(32)]);
 
 function makeJob(
   data: Partial<WhatsappPreloadJobDto> & {
@@ -209,7 +222,7 @@ describe('processWhatsappPreloadJob — uploadMedia failure', () => {
     });
     const bucket = makeBucket(
       jest.fn().mockResolvedValue({
-        buffer: Buffer.from('audio'),
+        buffer: MP3,
         content_type: 'audio/mpeg',
       }),
     );
@@ -295,7 +308,7 @@ describe('processWhatsappPreloadJob — happy path', () => {
     });
     const bucket = makeBucket(
       jest.fn().mockResolvedValue({
-        buffer: Buffer.from('audio'),
+        buffer: MP3,
         content_type: 'audio/mpeg',
       }),
     );
@@ -573,8 +586,8 @@ describe('processWhatsappPreloadJob — boundaries', () => {
       });
       const bucket = makeBucket(
         jest.fn().mockResolvedValue({
-          buffer: Buffer.from('a'),
-          content_type: 'audio/mp3',
+          buffer: MP3,
+          content_type: 'audio/mpeg',
         }),
       );
       const wabot = makeWabot(jest.fn().mockRejectedValue(new Error(msg)));
@@ -602,8 +615,8 @@ describe('processWhatsappPreloadJob — boundaries', () => {
     });
     const bucket = makeBucket(
       jest.fn().mockResolvedValue({
-        buffer: Buffer.from('a'),
-        content_type: 'audio/mp3',
+        buffer: MP3,
+        content_type: 'audio/mpeg',
       }),
     );
     const wabot = makeWabot(
@@ -633,8 +646,8 @@ describe('processWhatsappPreloadJob — boundaries', () => {
     });
     const bucket = makeBucket(
       jest.fn().mockResolvedValue({
-        buffer: Buffer.from('a'),
-        content_type: 'audio/mp3',
+        buffer: MP3,
+        content_type: 'audio/mpeg',
       }),
     );
     const wabot = makeWabot(jest.fn().mockRejectedValue(new Error('500 boom')));
@@ -663,8 +676,8 @@ describe('processWhatsappPreloadJob — boundaries', () => {
     });
     const bucket = makeBucket(
       jest.fn().mockResolvedValue({
-        buffer: Buffer.from('a'),
-        content_type: 'audio/mp3',
+        buffer: MP3,
+        content_type: 'audio/mpeg',
       }),
     );
     const wabot = makeWabot(
@@ -700,8 +713,8 @@ describe('processWhatsappPreloadJob — cache invalidation key', () => {
     });
     const bucket = makeBucket(
       jest.fn().mockResolvedValue({
-        buffer: Buffer.from('a'),
-        content_type: 'audio/mp3',
+        buffer: MP3,
+        content_type: 'audio/mpeg',
       }),
     );
     const wabot = makeWabot(
@@ -739,7 +752,7 @@ describe('processWhatsappPreloadJob — owner external_id pass-through', () => {
     } as unknown as Repository<MediaMetaDataEntity>;
     const bucket = makeBucket(
       jest.fn().mockResolvedValue({
-        buffer: Buffer.from('png'),
+        buffer: PNG,
         content_type: 'image/png',
       }),
     );
@@ -763,7 +776,7 @@ describe('processWhatsappPreloadJob — owner external_id pass-through', () => {
 
     expect(managerQuery).toHaveBeenCalledWith(expect.any(String), ['u-1']);
     expect(upload).toHaveBeenCalledWith(
-      Buffer.from('png'),
+      PNG,
       'image/png',
       'image',
       { traceparent: 'tp' },
@@ -785,7 +798,7 @@ describe('processWhatsappPreloadJob — owner external_id pass-through', () => {
 
     expect(managerQuery).not.toHaveBeenCalled();
     expect(upload).toHaveBeenCalledWith(
-      Buffer.from('png'),
+      PNG,
       'image/png',
       'image',
       { traceparent: 'tp' },
@@ -809,11 +822,108 @@ describe('processWhatsappPreloadJob — owner external_id pass-through', () => {
     );
 
     expect(upload).toHaveBeenCalledWith(
-      Buffer.from('png'),
+      PNG,
       'image/png',
       'image',
       { traceparent: 'tp' },
       undefined,
     );
+  });
+});
+
+// ─── media-format gate ───────────────────────────────────────────────────────
+
+describe('processWhatsappPreloadJob — media-format gate', () => {
+  function setup(opts: { buffer: Buffer; content_type: string; media_type: string }) {
+    const entity = {
+      id: 'mm-1',
+      rolled_back: false,
+      status: 'queued',
+      media_type: opts.media_type,
+      state_transition_id: 'ा-image-letterImage-correct',
+    };
+    const repo = makeRepo({ findOneBy: jest.fn().mockResolvedValue(entity) });
+    const bucket = makeBucket(
+      jest.fn().mockResolvedValue({ buffer: opts.buffer, content_type: opts.content_type }),
+    );
+    const upload = jest.fn().mockResolvedValue({ wa_media_url: 'wa-1' });
+    const wabot = makeWabot(upload);
+    const svc = makeMediaService();
+    return { repo, bucket, wabot, svc, upload };
+  }
+
+  async function cmykJpeg(): Promise<Buffer> {
+    return sharp({ create: { width: 64, height: 64, channels: 3, background: '#a0522d' } })
+      .toColourspace('cmyk')
+      .jpeg()
+      .toBuffer();
+  }
+
+  it('first upload of a CMYK JPEG: marks failed with reasons, never uploads', async () => {
+    const { repo, bucket, wabot, svc, upload } = setup({
+      buffer: await cmykJpeg(),
+      content_type: 'image/jpeg',
+      media_type: 'image',
+    });
+
+    await processWhatsappPreloadJob(
+      makeJob({ media_metadata_id: 'mm-1', s3_key: 's3-1' }),
+      bucket,
+      wabot,
+      makeCache(jest.fn()),
+      repo,
+      svc,
+    );
+
+    expect(upload).not.toHaveBeenCalled();
+    expect(svc.recordWhatsappUpload).not.toHaveBeenCalled();
+    expect(svc.markMediaFailed).toHaveBeenCalledWith(
+      'mm-1',
+      expect.objectContaining({
+        source: 'format-check',
+        reasons: [expect.stringMatching(/CMYK/)],
+      }),
+    );
+  });
+
+  it('reload of live media that fails checks: logs, still reloads, does not fail the row', async () => {
+    const { repo, bucket, wabot, svc, upload } = setup({
+      buffer: await cmykJpeg(),
+      content_type: 'image/jpeg',
+      media_type: 'image',
+    });
+
+    await processWhatsappPreloadJob(
+      makeJob({ media_metadata_id: 'mm-1', s3_key: 's3-1', reload: true }),
+      bucket,
+      wabot,
+      makeCache(jest.fn()),
+      repo,
+      svc,
+    );
+
+    expect(upload).toHaveBeenCalled();
+    expect(svc.markMediaFailed).not.toHaveBeenCalled();
+    expect(svc.recordWhatsappUpload).toHaveBeenCalledWith('mm-1', 'wa-1', false);
+  });
+
+  it('valid media passes the gate and uploads', async () => {
+    const { repo, bucket, wabot, svc, upload } = setup({
+      buffer: MP3,
+      content_type: 'audio/mpeg',
+      media_type: 'audio',
+    });
+
+    await processWhatsappPreloadJob(
+      makeJob({ media_metadata_id: 'mm-1', s3_key: 's3-1' }),
+      bucket,
+      wabot,
+      makeCache(jest.fn()),
+      repo,
+      svc,
+    );
+
+    expect(upload).toHaveBeenCalled();
+    expect(svc.markMediaFailed).not.toHaveBeenCalled();
   });
 });

@@ -113,3 +113,16 @@ uploadStaticMedia()
   `filename`, `row`. Root span `manual-passage-controller`; delegates to
   `MediaMetaDataService.createManualPassageMedia`; returns
   `LlmGenerateResponse`. Declared before `DELETE :id`.
+
+## 2026-12 additions (media-format guards)
+
+- `upload-static`: after assertValidStaticMediaFile, every image/sticker/video/audio
+  file is checked by `inspectMediaFormat` (magic bytes vs label, CMYK/16-bit/grey
+  images, sticker 512×512 + size, H.264/AAC MP4, Opus-only OGG, size caps). Any
+  failure → 400 `WhatsApp cannot deliver N file(s). files[i] "name": reasons | …`
+  (pp-dashboard formats this one file per line).
+- `POST /media-meta-data/:id/delivery-rejected` (200) — wabot reports a row WhatsApp
+  keeps failing to deliver. Body `{code, failures, users, detail?}` (positive ints,
+  detail ≤ 500). 400 bad uuid/body; 404 missing; `{status:'unchanged'}` if rolled
+  back or already failed; else `markMediaFailed(id, {source:'delivery-rejected', …})`
+  → `{status:'failed'}`. Reachable with wabot's key (auth/api-keys.ts CALLER_ROUTES).

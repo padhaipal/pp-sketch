@@ -34,7 +34,8 @@
     "passage-quality-sweep": "ts-node -r tsconfig-paths/register src/scripts/passage-quality-sweep.main.ts",
     "purge-digit-passages": "ts-node -r tsconfig-paths/register src/scripts/purge-digit-passages.main.ts",
     "backfill-usage": "ts-node -r tsconfig-paths/register src/scripts/backfill-usage.main.ts",
-    "backfill-aser": "ts-node -r tsconfig-paths/register src/scripts/backfill-aser.main.ts"
+    "backfill-aser": "ts-node -r tsconfig-paths/register src/scripts/backfill-aser.main.ts",
+    "media-format-sweep": "ts-node -r tsconfig-paths/register src/scripts/media-format-sweep.main.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1020.0",

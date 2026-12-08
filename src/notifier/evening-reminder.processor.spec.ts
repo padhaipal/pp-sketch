@@ -177,7 +177,13 @@ describe('processNotifierCronJob', () => {
     expect(mockQueueAdd).toHaveBeenCalledTimes(1);
     const sentMedia = (mockQueueAdd.mock.calls[0][1] as NotifierSendJobData)
       .media;
-    expect(sentMedia).toEqual([{ type: 'video', url: 'https://v1' }]);
+    expect(sentMedia).toEqual([
+      {
+        type: 'video',
+        url: 'https://v1',
+        state_transition_id: 'evening_notification_message',
+      },
+    ]);
   });
 
   it('appends lesson-stid media when processAnswer succeeds', async () => {
@@ -208,8 +214,17 @@ describe('processNotifierCronJob', () => {
     const sentMedia = (mockQueueAdd.mock.calls[0][1] as NotifierSendJobData)
       .media;
     expect(sentMedia).toEqual([
-      { type: 'video', url: 'https://v1' },
-      { type: 'audio', url: 'https://a1', mime_type: 'audio/mpeg' },
+      {
+        type: 'video',
+        url: 'https://v1',
+        state_transition_id: 'evening_notification_message',
+      },
+      {
+        type: 'audio',
+        url: 'https://a1',
+        mime_type: 'audio/mpeg',
+        state_transition_id: 'ok',
+      },
       { type: 'text', body: 'nice' },
     ]);
   });

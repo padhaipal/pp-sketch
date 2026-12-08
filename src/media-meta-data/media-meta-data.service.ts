@@ -113,6 +113,7 @@ import {
   assertValidMediaStatus,
   type MediaStatus,
   SENDABLE_SQL,
+  type MediaFailure,
 } from './media-meta-data.dto';
 
 // Feature flag check (OpenFeature)
@@ -2772,7 +2773,32 @@ export class MediaMetaDataService {
 
   // Permanent rejection (e.g. WhatsApp 4XX on upload). 'failed' rows are
   // never retried by the media-reload-sweep.
-  async markMediaFailed(id: string): Promise<void> {
-    await this.mediaRepo.update(id, { status: 'failed' });
+  //
+  // With `failure`, the cause is recorded under media_details.failure
+  // (shallow merge, siblings untouched) and the stid's selection cache is
+  // dropped so lessons stop picking the row on the next turn — needed when a
+  // row that was already 'ready' (and cached) is taken out of service.
+  async markMediaFailed(id: string, failure?: MediaFailure): Promise<void> {
+    if (!failure) {
+      await this.mediaRepo.update(id, { status: 'failed' });
+      return;
+    }
+    const rows: Array<{ state_transition_id: string | null }> =
+      await this.dataSource.query(
+        `UPDATE media_metadata
+         SET status = 'failed',
+             media_details = COALESCE(media_details, '{}'::jsonb)
+               || jsonb_build_object('failure', $2::jsonb)
+         WHERE id = $1
+         RETURNING state_transition_id`,
+        [id, JSON.stringify({ ...failure, at: new Date().toISOString() })],
+      );
+    const stid = rows[0]?.state_transition_id;
+    if (stid) {
+      await this.cacheService.del(CACHE_KEYS.mediaByStateTransitionId(stid));
+    }
+    this.logger.warn(
+      `markMediaFailed: media=${id} stid=${stid ?? 'null'} source=${failure.source} reasons=${failure.reasons.join('; ')}`,
+    );
   }
 }

@@ -1,4 +1,9 @@
 import {
+  inspectMediaFormat,
+  isCheckedMediaType,
+  summariseFormatResult,
+} from './media-format.validator';
+import {
   Controller,
   Get,
   Post,
@@ -443,8 +448,29 @@ export class MediaMetaDataController {
         `files length (${fileList.length}) must equal number of non-text items (${nonTextCount})`,
       );
     }
+    // Cheap label/size checks first, then open every file and check its
+    // bytes are something WhatsApp can deliver (colour space, codec, …).
+    // Every problem in every file is reported in one 400 so the uploader can
+    // fix the whole batch at once.
+    const formatErrors: string[] = [];
     for (let i = 0; i < fileList.length; i++) {
-      assertValidStaticMediaFile(fileList[i], i);
+      const { media_type } = assertValidStaticMediaFile(fileList[i], i);
+      if (!isCheckedMediaType(media_type)) continue;
+      const result = await inspectMediaFormat(
+        fileList[i].buffer,
+        fileList[i].mimetype,
+        media_type,
+      );
+      if (!result.ok) {
+        formatErrors.push(
+          `files[${i}] "${fileList[i].originalname}": ${summariseFormatResult(result)}`,
+        );
+      }
+    }
+    if (formatErrors.length > 0) {
+      throw new BadRequestException(
+        `WhatsApp cannot deliver ${formatErrors.length} file(s). ${formatErrors.join(' | ')}`,
+      );
     }
 
     const span = startRootSpan('upload-static-controller');
@@ -458,6 +484,51 @@ export class MediaMetaDataController {
     } finally {
       span.end();
     }
+  }
+
+  // wabot reports that WhatsApp accepted this media's upload but keeps
+  // failing to deliver it (status 131053 "Media upload error"). wabot counts
+  // the failures and only calls once its threshold is crossed (≥ 2 distinct
+  // users and ≥ 3 failures), so a single call takes the row out of service.
+  // Idempotent: a row that is already failed / rolled back is left alone.
+  // The wabot key may reach this route (auth/api-keys.ts CALLER_ROUTES).
+  @Post(':id/delivery-rejected')
+  @HttpCode(HttpStatus.OK)
+  async reportDeliveryRejected(
+    @Param('id') id: string,
+    @Body() body: Record<string, unknown>,
+  ): Promise<{ status: 'failed' | 'unchanged' }> {
+    if (
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        id,
+      )
+    ) {
+      throw new BadRequestException('id must be a uuid');
+    }
+    const code = Number(body?.code);
+    const failures = Number(body?.failures);
+    const users = Number(body?.users);
+    if (![code, failures, users].every((n) => Number.isInteger(n) && n > 0)) {
+      throw new BadRequestException(
+        'code, failures and users must be positive integers',
+      );
+    }
+    const detail =
+      typeof body.detail === 'string' ? body.detail.slice(0, 500) : undefined;
+
+    const row = await this.mediaRepo.findOneBy({ id });
+    if (!row) throw new NotFoundException('Media not found');
+    if (row.rolled_back || row.status === 'failed') {
+      return { status: 'unchanged' };
+    }
+    await this.mediaMetaDataService.markMediaFailed(id, {
+      source: 'delivery-rejected',
+      reasons: [
+        `WhatsApp could not deliver it (error ${code}${detail ? `: ${detail}` : ''}) — ${failures} failed sends across ${users} users`,
+      ],
+      details: { code, failures, users, ...(detail && { detail }) },
+    });
+    return { status: 'failed' };
   }
 
   @Post(':id/dashboard-transcript')

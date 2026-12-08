@@ -74,7 +74,7 @@ describe('authenticateApiKey', () => {
     }
   });
 
-  it("wabot's key opens only /wabot/inbound", () => {
+  it("wabot's key opens only /wabot/inbound and media delivery-rejected reports", () => {
     expect(authenticateApiKey('wabot-key', '/wabot/inbound', keys)).toEqual({
       ok: true,
       caller: 'wabot',
@@ -82,7 +82,21 @@ describe('authenticateApiKey', () => {
     expect(authenticateApiKey('wabot-key', '/wabot/inbound/', keys).ok).toBe(
       true,
     );
-    for (const path of ['/users/abc', '/wabot/inbound/extra', '/wabot']) {
+    expect(
+      authenticateApiKey(
+        'wabot-key',
+        '/media-meta-data/0b2bab46-4042-4784-bf75-02ec50938eee/delivery-rejected',
+        keys,
+      ),
+    ).toEqual({ ok: true, caller: 'wabot' });
+    for (const path of [
+      '/users/abc',
+      '/wabot/inbound/extra',
+      '/wabot',
+      '/media-meta-data/0b2bab46-4042-4784-bf75-02ec50938eee',
+      '/media-meta-data/0b2bab46-4042-4784-bf75-02ec50938eee/audio',
+      '/media-meta-data/upload-static',
+    ]) {
       expect(authenticateApiKey('wabot-key', path, keys)).toEqual({
         ok: false,
         reason: 'forbidden_route',
