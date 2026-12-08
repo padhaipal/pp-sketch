@@ -17,6 +17,20 @@ const whatsappPreloadQueue = createQueue(QUEUE_NAMES.WHATSAPP_PRELOAD);
 const ELEVENLABS_API_KEY = process.env.ELEVENLABS_API_KEY!;
 const ELEVENLABS_VOICE_ID = process.env.ELEVENLABS_VOICE_ID!;
 
+// Merge into existing media_details rather than replace: the row may carry
+// keys set at creation (e.g. sendable=false on muted explanation audio).
+async function mergedDetails(
+  mediaRepo: Repository<MediaMetaDataEntity>,
+  id: string,
+  patch: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const row = await mediaRepo.findOne({
+    select: { id: true, media_details: true },
+    where: { id },
+  });
+  return { ...(row?.media_details ?? {}), ...patch };
+}
+
 export interface ElevenlabsGenerateJobData {
   media_metadata_id: string;
   otel_carrier: OtelCarrier;
@@ -53,7 +67,9 @@ export async function processElevenlabsGenerateJob(
       // partial type rejects them without the cast.
       await mediaRepo.update(media_metadata_id, {
         status: 'failed',
-        media_details: { load_test_stub: true },
+        media_details: await mergedDetails(mediaRepo, media_metadata_id, {
+          load_test_stub: true,
+        }),
       } as any);
       span.end();
       return;
@@ -95,10 +111,10 @@ export async function processElevenlabsGenerateJob(
 
       await mediaRepo.update(media_metadata_id, {
         s3_key: s3Key,
-        media_details: {
+        media_details: await mergedDetails(mediaRepo, media_metadata_id, {
           mime_type: 'audio/mpeg',
           byte_size: byteSize ? parseInt(byteSize) : null,
-        },
+        }),
         status: 'queued',
       } as any);
 
@@ -116,8 +132,10 @@ export async function processElevenlabsGenerateJob(
       );
       await mediaRepo.update(media_metadata_id, {
         status: 'failed',
-        media_details: { error: errorBody },
-      });
+        media_details: await mergedDetails(mediaRepo, media_metadata_id, {
+          error: errorBody,
+        }),
+      } as any);
       span.end();
       throw new Error(`ElevenLabs TTS ${response.status}`);
     } else {
@@ -127,8 +145,10 @@ export async function processElevenlabsGenerateJob(
         logger.error(`ElevenLabs TTS 5XX (final attempt): ${errorBody}`);
         await mediaRepo.update(media_metadata_id, {
           status: 'failed',
-          media_details: { error: errorBody },
-        });
+          media_details: await mergedDetails(mediaRepo, media_metadata_id, {
+            error: errorBody,
+          }),
+        } as any);
       } else {
         logger.warn(
           `ElevenLabs TTS 5XX (attempt ${job.attemptsMade + 1}): ${errorBody}`,

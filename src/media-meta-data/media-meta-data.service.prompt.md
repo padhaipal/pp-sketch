@@ -109,7 +109,7 @@ Generic key derivation: replace the substring before the first `-` with `_`. Exa
   ```
   `media_details.sendable === false` (2026-09) is a reversible per-row
   opt-out from random selection — e.g. a word's text row when an image
-  exists, or a passage explanation's text row (audio is the delivery). Absent
+  exists, or a passage explanation's TTS audio row (text is the delivery). Absent
   key or any other value = sendable. Rollback is NOT the tool for this: it
   deletes S3 and cascades to children. Drill-word auto-create honours it too:
   when the `drill-word-auto` row exists but is switched off (or rolled back)
@@ -354,9 +354,10 @@ After all items processed:
   sarvam-105b's 40 req/min Starter-tier limit) → transactional
   insert of passage → question → options →
   explanations (+ one `media_type='flow'` row when `send_as_flow`) →
-  Explanation TEXT rows are written with `media_details.sendable=false`
-  (2026-09): the student hears the TTS audio only; the text row is the TTS
-  source + dashboard display. If TTS fails, ops flips it on via PATCH.
+  Explanation TTS AUDIO rows are written with `media_details.sendable=false`
+  (2026-12; was the text row 2026-09→12): the student gets the text only, so
+  an ElevenLabs failure never drops the explanation. Audio is still generated
+  to keep audio delivery an option (flip both rows' flags via PATCH).
   ElevenLabs TTS enqueue for each EXPLANATION only (`input_media_id` =
   explanation text row, stid `${optionId}-comprehension-complete`);
   passage/question/option rows are text-only (2026-08).

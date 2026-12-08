@@ -186,6 +186,8 @@ export interface CreateElevenlabsMediaItem {
    */
   input_media_id?: string;
   script_text: string;
+  /** false → row is generated but excluded from stid selection (SENDABLE_SQL). */
+  sendable?: boolean;
   voice_id?: string;
   model_id?: string;
   language_code?: string;
@@ -719,6 +721,12 @@ export function validateCreateHeygenMediaOptions(
           `createHeygenMedia() items[${idx}].avatar_id must be a non-empty string`,
         );
       }
+      if (item.sendable !== undefined && typeof item.sendable !== 'boolean') {
+        throw new BadRequestException(
+          `createElevenlabsMedia() items[${idx}].sendable must be a boolean`,
+        );
+      }
+
       if (
         item.voice_id !== undefined &&
         (typeof item.voice_id !== 'string' || item.voice_id.length === 0)
@@ -1125,6 +1133,7 @@ export function validateCreateElevenlabsMediaOptions(
         state_transition_id: item.state_transition_id ?? null,
         input_media_id: item.input_media_id,
         script_text: item.script_text,
+        ...(item.sendable !== undefined && { sendable: item.sendable }),
         voice_id: item.voice_id,
         model_id: item.model_id,
         language_code: item.language_code,
