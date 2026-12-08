@@ -2749,7 +2749,7 @@ describe('processWabotInboundJob — field-device triggers', () => {
   };
 
   describe('gating', () => {
-    it.each(['student', 'education_official', 'admin', undefined])(
+    it.each(['student', 'admin', 'dev', null, undefined])(
       'role %s texting a trigger phrase just gets the audio-only redirect',
       async (role) => {
         const mocks = makeMocks();
@@ -2779,6 +2779,71 @@ describe('processWabotInboundJob — field-device triggers', () => {
         );
       },
     );
+
+    describe('staff (education_official) accounts use triggers too', () => {
+      function teacher() {
+        const mocks = fieldDevice();
+        mocks.userService.find.mockResolvedValue({
+          ...DEVICE,
+          role: 'education_official',
+        });
+        return mocks;
+      }
+
+      it('timerN sets the mute', async () => {
+        const mocks = teacher();
+        await runJob(makeTextJob('timer10'), mocks);
+        expect(mockSetMute).toHaveBeenCalledWith({
+          userId: 'device-1',
+          delayMinutes: 10,
+          durationMinutes: 30,
+        });
+        expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+          'pp.trigger.role',
+          'education_official',
+        );
+        expect(mockTriggerCounter).toHaveBeenCalledWith(1, {
+          kind: 'timer',
+          outcome: 'ok',
+        });
+      });
+
+      it('levelN wipes the account and starts a lesson at that level', async () => {
+        const mocks = teacher();
+        await runJob(makeTextJob('level6'), mocks);
+        expect(
+          mocks.mediaMetaDataService.deleteUserInboundMedia,
+        ).toHaveBeenCalledWith('device-1');
+        expect(mocks.literacyLessonService.processAnswer).toHaveBeenCalledWith(
+          expect.objectContaining({ forced_level: 6 }),
+        );
+        expect(mockClearMute).toHaveBeenCalledWith('device-1');
+      });
+
+      it('while muted, a voice note gets mute-active', async () => {
+        const mocks = teacher();
+        mockGetMuteState.mockResolvedValue('muted');
+        await runJob(createAudioJob(), mocks);
+        expect(mockGetMuteState).toHaveBeenCalledWith('device-1');
+        expect(
+          mocks.literacyLessonService.processAnswer,
+        ).not.toHaveBeenCalled();
+        expect(mockSpanSetAttribute).toHaveBeenCalledWith('pp.path', 'muted');
+      });
+
+      it('a non-trigger text still gets the audio-only redirect', async () => {
+        const mocks = teacher();
+        mocks.mediaMetaDataService.findMediaByStateTransitionId.mockResolvedValue(
+          AUDIO_ONLY_VIDEO,
+        );
+        await runJob(makeTextJob('Level5'), mocks);
+        expect(mockSetMute).not.toHaveBeenCalled();
+        expect(mockSpanSetAttribute).toHaveBeenCalledWith(
+          'pp.path',
+          'non-audio-redirect',
+        );
+      });
+    });
 
     it.each(['Level5', 'level 5', 'level13', 'timer7', 'hello'])(
       'a field device texting %j (not an exact trigger) gets the audio-only redirect',

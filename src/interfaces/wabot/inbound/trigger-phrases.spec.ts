@@ -5,6 +5,7 @@ import {
   TIMER_MINUTES,
   TIMER_SET_FALLBACK_TEXT,
   parseTriggerPhrase,
+  canUseTriggers,
 } from './trigger-phrases';
 
 describe('parseTriggerPhrase', () => {
@@ -77,4 +78,16 @@ describe('fallback copy', () => {
       'Timer set: the bot goes quiet in 10 min, for 30 min.',
     );
   });
+});
+
+describe('canUseTriggers', () => {
+  it.each(['field_device', 'education_official'])('%s → true', (role) => {
+    expect(canUseTriggers(role)).toBe(true);
+  });
+  it.each(['student', 'admin', 'dev', '', null, undefined])(
+    '%p → false',
+    (role) => {
+      expect(canUseTriggers(role)).toBe(false);
+    },
+  );
 });

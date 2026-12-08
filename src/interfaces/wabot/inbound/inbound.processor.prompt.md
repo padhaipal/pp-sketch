@@ -159,3 +159,10 @@ order is now:
 Counters: `fieldDeviceTrigger{kind,outcome}`, `fieldDeviceWipe{outcome}`,
 `fieldDeviceMutedReply`. Span attributes: `pp.trigger.*`, `pp.mute.*`,
 `pp.wipe.*`.
+
+### 2026-12-08: staff accounts
+
+The trigger parse (4a) and mute check (4b) gate on
+`canUseTriggers(user.role)` (trigger-phrases.ts `TRIGGER_ROLES` =
+`field_device`, `education_official`), not `field_device` alone. Span
+attribute `pp.trigger.role`.
