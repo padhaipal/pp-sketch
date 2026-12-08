@@ -17,7 +17,9 @@ with `role = 'field_device'`.
 
 ## Trigger phrases
 
-Only a `field_device` account, only a WhatsApp **text**, only an **exact**
+Only a `field_device` or `education_official` (any staff: teacher, BEO,
+DEO…) account (`TRIGGER_ROLES`, since 2026-12-08), only a WhatsApp **text**,
+only an **exact**
 match (lowercase, no spaces, nothing else). `Level5`, `level 5` and a spoken
 "level five" are not triggers. Anything else is handled as any text is: the
 audio-only redirect.
@@ -90,3 +92,11 @@ Dashboard JSON (import by hand): `src/docs/grafana/pp-field-device-dashboard.jso
 | `outbound_messages.trigger` | `field-device-trigger` on everything these paths send |
 
 Phone numbers appear in logs only as `toLogId` hashes.
+
+## Staff accounts (2026-12-08)
+
+`education_official` accounts get the same triggers and mute, so staff can
+demo on their own phones. A `levelN` from a staff number wipes that number's
+own inbound history (recordings, transcripts, lesson progress, scores); the
+users row, dashboard link, share link, geo entity and referred students are
+untouched. Span attribute `pp.trigger.role` tells the two apart.

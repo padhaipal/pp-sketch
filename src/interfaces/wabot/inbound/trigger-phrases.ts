@@ -1,12 +1,26 @@
 // Field-device trigger phrases (2026-12). A field device (users.role
 // 'field_device') is a phone a field worker rotates among children in a
 // classroom. The worker steers it by TEXTING one of these hardcoded phrases;
+// staff (education_official) accounts may use them too (TRIGGER_ROLES);
 // every other account's text still gets the audio-only redirect.
 //
 // Matching is EXACT: lowercase, no spaces, nothing else in the body.
 // "Level5", "level 5" and "level5 " are not triggers.
 
 export const FIELD_DEVICE_ROLE = 'field_device';
+
+// Roles whose texts are parsed as trigger phrases (and whose messages are
+// checked against a mute window). education_official = every staff account
+// (teachers, BEOs, DEOs…), added 2026-12 so staff can demo on their own
+// phones. A levelN wipes that account's own inbound history too.
+export const TRIGGER_ROLES: readonly string[] = [
+  FIELD_DEVICE_ROLE,
+  'education_official',
+];
+
+export function canUseTriggers(role: string | null | undefined): boolean {
+  return role != null && TRIGGER_ROLES.includes(role);
+}
 
 // `timerN`: the bot goes quiet N minutes from now, for MUTE_DURATION_MINUTES.
 export const TIMER_MINUTES = [5, 10, 15, 20, 30] as const;

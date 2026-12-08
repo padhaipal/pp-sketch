@@ -44,7 +44,7 @@ import {
   sendStidOrFallbackText,
 } from './inbound.utils';
 import {
-  FIELD_DEVICE_ROLE,
+  canUseTriggers,
   MUTE_ACTIVE_FALLBACK_TEXT,
   MUTE_ACTIVE_STATE_TRANSITION_ID,
   MUTE_DURATION_MINUTES,
@@ -410,15 +410,17 @@ export async function processWabotInboundJob(
       let texts: string[] = [];
       let trigger: OutboundTrigger = 'inbound-reply';
 
-      // 4a. Field-device trigger phrases (trigger-phrases.ts). Only a
-      // field_device account's TEXT that is exactly one of the hardcoded
-      // phrases; every other text falls through to the audio-only redirect.
+      // 4a. Trigger phrases (trigger-phrases.ts). Only a TRIGGER_ROLES
+      // account's (field_device, education_official) TEXT that is exactly one
+      // of the hardcoded phrases; every other text falls through to the
+      // audio-only redirect.
       const triggerPhrase =
-        user.role === FIELD_DEVICE_ROLE && payload.message.type === 'text'
+        canUseTriggers(user.role) && payload.message.type === 'text'
           ? parseTriggerPhrase(payload.message.text?.body ?? '')
           : null;
       if (triggerPhrase) {
         span.setAttribute('pp.trigger.kind', triggerPhrase.kind);
+        span.setAttribute('pp.trigger.role', user.role ?? '');
       }
 
       // `timerN`: the bot goes quiet N minutes from now, for 30 minutes.
@@ -456,11 +458,11 @@ export async function processWabotInboundJob(
         return;
       }
 
-      // 4b. Mute check — field devices only (nobody else can set a window),
+      // 4b. Mute check — TRIGGER_ROLES only (nobody else can set a window),
       // and never for a trigger: a levelN sent mid-mute must still run. A
       // muted message is answered with mute-active and otherwise dropped:
       // not stored, not transcribed, not graded. Fails open (redis/mute.ts).
-      if (!triggerPhrase && user.role === FIELD_DEVICE_ROLE) {
+      if (!triggerPhrase && canUseTriggers(user.role)) {
         const muteState = await getMuteState(user.id);
         span.setAttribute('pp.mute.state', muteState);
         if (muteState === 'muted') {
