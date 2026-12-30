@@ -281,6 +281,10 @@ level 9 (literacy-lesson.machine.ts `READ_SPEED_GATE_FROM_LEVEL`).
   this turn's answer, and for the letter test the change in the machine's
   `aserLetters` counts and the asked letter `wrongLetters[0]`). Comprehension
   taps carry `aser` unchanged.
+- 2026-12, second chance (aser/aser.prompt.md): the ANSWER event carries
+  `startedAfterPromptMs` = now − voice-note length − the previous row's
+  created_at (null without a length). While the letter image awaits its
+  answer the stale window is 4 min 58 s, like a passage read.
 - 2026-12, first-test letter image (aser/aser.prompt.md): on
   `aser-letterImage-correct` the service appends
   `${wrongLetters[0]}-word-routeWrongLetter-drillLetters`. On a game-link stid

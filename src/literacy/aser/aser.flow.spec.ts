@@ -429,6 +429,13 @@ describe('first ASER test: letter image after a wrong first word', () => {
     }
   };
 
+  // An answer recorded well after the prompt was seen (`say` alone replies
+  // at once, i.e. from a recording begun before the image arrived).
+  const later = (w: ReturnType<typeof makeWorld>, text: string) => {
+    w.last().created_at = new Date(Date.now() - 20_000);
+    return w.say(text);
+  };
+
   // Onboarding run → first word wrong → the image.
   const toImage = async () => {
     const w = makeWorld(ONBOARDING);
@@ -502,13 +509,21 @@ describe('first ASER test: letter image after a wrong first word', () => {
 
   it('the letter must be said on its own: a word containing it is not enough', async () => {
     const { w } = await toImage();
-    const out = await w.say('कमल');
+    await later(w, 'कमल');
+    const out = await later(w, 'कमल');
     expect(out.stateTransitionIds).toEqual(['aser-letterImage-incorrect']);
   });
 
   it('no letter named → letter level failed (0–1), game link, क ब र स set to -7.01, next lesson a level-2 word', async () => {
     const { w } = await toImage();
-    let out = await w.say(WRONG);
+    // the first unclear answer shows the image again
+    let out = await later(w, WRONG);
+    expect(out.stateTransitionIds).toEqual(['word-aser-skipToLetters']);
+    expect(w.aser()).toMatchObject({
+      status: 'in_progress',
+      letterImage: 'pending',
+    });
+    out = await later(w, WRONG);
     expect(out.stateTransitionIds).toEqual(['aser-letterImage-incorrect']);
     expect(out.isComplete).toBe(true);
     expect(w.aser()).toMatchObject({
@@ -529,15 +544,71 @@ describe('first ASER test: letter image after a wrong first word', () => {
     expect(w.last().level).toBe(2);
   });
 
-  it('an empty answer to the image is a fail', async () => {
+  it('two empty answers to the image are a fail', async () => {
     const { w } = await toImage();
-    const out = await w.say('');
+    await later(w, '');
+    const out = await later(w, '');
     expect(out.stateTransitionIds).toEqual(['aser-letterImage-incorrect']);
   });
 
-  it('the image left unanswered (stale) is a fail: game link then the new word, no stale prompt', async () => {
+  it('letters read in one go pass the image', async () => {
     const { w } = await toImage();
-    w.last().created_at = new Date(Date.now() - 180_000);
+    const out = await later(w, 'रमल गज्ज');
+    expect(out.stateTransitionIds[0]).toBe('aser-letterImage-correct');
+    expect(w.aser().letterImage).toBe('passed');
+  });
+
+  it('the word itself said at the image counts as right, and the word test goes on', async () => {
+    const { w } = await toImage();
+    const word = w.last().snapshot.context.word as string;
+    // at once: a second recording of the word, before the image was seen
+    const out = await w.say(word);
+    expect(out.stateTransitionIds).toEqual([
+      `${word}-word-complete-correct-retry`,
+    ]);
+    expect(out.isComplete).toBe(true);
+    expect(w.aser()).toMatchObject({ status: 'in_progress', stage: 'word' });
+    expect(w.aser().counts.word).toEqual({ correct: 1, incorrect: 0 });
+    expect(w.aser().letterImage).toBeUndefined();
+    await w.next();
+    expect(w.last().snapshot.context.word).not.toBe(word);
+    expect(w.last().snapshot.context.aserLetterImage).toBeNull();
+  });
+
+  it('a reply recorded before the image could be seen uses no try', async () => {
+    const { w } = await toImage();
+    for (let i = 0; i < 3; i++) {
+      const out = await w.say(WRONG);
+      expect(out.stateTransitionIds).toEqual(['word-aser-skipToLetters']);
+    }
+    // both tries are still there
+    await later(w, WRONG);
+    const out = await later(w, 'म');
+    expect(out.stateTransitionIds[0]).toBe('aser-letterImage-correct');
+  });
+
+  it('an answer 4 minutes after the image still counts', async () => {
+    const { w } = await toImage();
+    w.last().created_at = new Date(Date.now() - 240_000);
+    const out = await w.say('म');
+    expect(out.stateTransitionIds[0]).toBe('aser-letterImage-correct');
+  });
+
+  it('the image left unanswered: the first word is asked again, once; then it is a fail: game link then the new word, no stale prompt', async () => {
+    const { w } = await toImage();
+    const first = w.last().snapshot.context.word as string;
+    w.last().created_at = new Date(Date.now() - 3_600_000);
+    const again = await w.say('म');
+    expect(again.stateTransitionIds).toEqual([`${first}-start-word-initial`]);
+    expect(w.aser()).toMatchObject({
+      status: 'in_progress',
+      letterImageRedone: true,
+    });
+    expect(w.aser().counts.word).toEqual({ correct: 0, incorrect: 0 });
+    expect(w.aser().letterImage).toBeUndefined();
+    await w.say(WRONG); // → the image again
+    expect(w.last().snapshot.value).toBe('aserLetterImage');
+    w.last().created_at = new Date(Date.now() - 400_000);
     const out = await w.say('म');
     const word = w.last().snapshot.context.word as string;
     expect(out.stateTransitionIds).toEqual([

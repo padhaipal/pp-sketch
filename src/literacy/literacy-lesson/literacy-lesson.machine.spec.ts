@@ -1937,6 +1937,98 @@ describe('machine — ASER letter test (one lesson over the bank letters)', () =
   });
 });
 
+// ─── Second chance (word said during the letter drill) ──────────────────────
+
+describe('machine — second chance: the word said during its letter drill', () => {
+  // A missed word with letters to drill, moved to the given drill state.
+  function drill(
+    state: 'letter' | 'image' | 'letterImage' | 'letterNoImage',
+    sentence?: string[],
+  ): ActorHandle {
+    mockIdentifyCharacterStatus.mockReturnValue({
+      correctChars: [],
+      incorrectChars: state === 'letterNoImage' ? ['ण', 'क'] : ['क', 'म'],
+    });
+    mockSelectDrillWord.mockReturnValue('कमल');
+    const a = makeActor({ word: 'कमल', userMessageId: 'mm-1', sentence });
+    if (sentence) a.send({ type: 'ANSWER', studentAnswer: 'xx' });
+    a.send({ type: 'ANSWER', studentAnswer: 'xx' });
+    if (state === 'image' || state === 'letterImage')
+      a.send({ type: 'ANSWER', studentAnswer: 'xx' });
+    if (state === 'letterImage') {
+      a.send({ type: 'ANSWER', studentAnswer: 'xx' });
+      a.send({ type: 'ANSWER', studentAnswer: 'xx' });
+    }
+    expect(a.snap().value).toBe(state);
+    return a;
+  }
+  const STATES = ['letter', 'image', 'letterImage', 'letterNoImage'] as const;
+
+  it.each(STATES)('%s: the word is right on a retry', (state) => {
+    const a = drill(state);
+    mockMarkWord.mockReturnValue(true);
+    a.send({ type: 'ANSWER', studentAnswer: 'कमल' });
+    const snap = a.snap();
+    expect(snap.status).toBe('done');
+    expect(snap.context).toMatchObject({
+      stateTransitionId: 'कमल-word-complete-correct-retry',
+      answerCorrect: true,
+      answer: 'कमल',
+      pendingCorrect: [],
+      pendingIncorrect: [],
+    });
+    a.stop();
+  });
+
+  it.each(STATES)('%s in a sentence drill: back to the sentence', (state) => {
+    const a = drill(state, ['कमल', 'है']);
+    mockMarkWord.mockReturnValue(true);
+    a.send({ type: 'ANSWER', studentAnswer: 'कमल' });
+    expect(a.snap().value).toBe('sentence');
+    expect(a.snap().context).toMatchObject({
+      stateTransitionId: 'sentence-word-sentence-correct-retrySentence',
+      answerCorrect: true,
+      wrongLetters: [],
+    });
+    a.stop();
+  });
+
+  it('the right answer to the drill itself comes first', () => {
+    const a = drill('letter');
+    mockMarkWord.mockReturnValue(true);
+    mockMarkLetter.mockReturnValue(true);
+    a.send({ type: 'ANSWER', studentAnswer: 'क' });
+    expect(a.snap().context.stateTransitionId).toBe(
+      'म-letter-routeWrongLetter-correct-more',
+    );
+    a.stop();
+  });
+
+  it('never in the ASER letter test: its word has not been shown', () => {
+    const actor = createActor(machine, {
+      input: {
+        word: 'कप',
+        userMessageId: 'mm-1',
+        aserLetters: {
+          letters: ['घ', 'ट'],
+          correct: 0,
+          incorrect: 0,
+          wordIfPassed: 'कप',
+          wordIfFailed: 'कप',
+        },
+      },
+    });
+    actor.start();
+    mockMarkWord.mockReturnValue(true);
+    actor.send({ type: 'ANSWER', studentAnswer: 'कप' });
+    expect(actor.getSnapshot().value).toBe('image');
+    expect(actor.getSnapshot().context.aserLetters).toMatchObject({
+      incorrect: 1,
+    });
+    actor.stop();
+  });
+});
+
 // ─── First-test letter image (aserLetterImage) ──────────────────────────────
 
 describe('machine — first-test letter image', () => {
@@ -2007,12 +2099,17 @@ describe('machine — first-test letter image', () => {
     mockMarkLetter.mockReset();
   });
 
-  it('no pictured letter (or no answer) → the lesson ends on the game link', () => {
+  it('no pictured letter (or no answer) twice → the lesson ends on the game link', () => {
     for (const answer of ['xx', '']) {
       mockMarkWord.mockReturnValue(false);
       mockMarkLetter.mockReturnValue(false);
       const a = firstWord();
       a.send({ type: 'ANSWER', studentAnswer: 'xx' });
+      a.send({ type: 'ANSWER', studentAnswer: answer });
+      expect(a.snap().value).toBe('aserLetterImage');
+      expect(a.snap().context.stateTransitionId).toBe(
+        'word-aser-skipToLetters',
+      );
       a.send({ type: 'ANSWER', studentAnswer: answer });
       const snap = a.snap();
       expect(snap.status).toBe('done');

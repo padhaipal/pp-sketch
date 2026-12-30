@@ -294,6 +294,7 @@ describe('LiteracyLessonService.processAnswer — continue (rehydrate)', () => {
       studentTranscripts: ['कम', 'कमल'],
       // no audio_duration_ms given → no reading-speed gate
       durationMs: null,
+      startedAfterPromptMs: null,
     });
     expect(out.isComplete).toBe(true);
     expect(out.stateTransitionIds).toEqual(['कमल-word-complete-correct-first']);

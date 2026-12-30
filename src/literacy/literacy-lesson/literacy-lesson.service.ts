@@ -251,7 +251,12 @@ export class LiteracyLessonService {
           const awaitingPassageRead =
             PASSAGE_READ_STIDS.has(lastStid) ||
             lastStid.endsWith(`-${PASSAGE_COMPREHENSION_INITIAL_SUFFIX}`);
-          const staleMs = awaitingPassageRead ? 298_000 : 120_000;
+          // The first-test letter image fails a whole test when it goes
+          // unanswered, so it gets the long window as well.
+          const awaitingLetterImage =
+            currentState.snapshot?.value === 'aserLetterImage';
+          const staleMs =
+            awaitingPassageRead || awaitingLetterImage ? 298_000 : 120_000;
           if (age > 900_000) {
             startFresh = true;
             lessonPath = 'fresh';
@@ -368,6 +373,12 @@ export class LiteracyLessonService {
             studentTranscripts: transcriptTexts,
             // the voice note's length, for the reading-speed gate
             durationMs: validated.audio_duration_ms ?? null,
+            startedAfterPromptMs:
+              validated.audio_duration_ms != null
+                ? Date.now() -
+                  validated.audio_duration_ms -
+                  new Date(currentState!.created_at).getTime()
+                : null,
           });
 
           snapshot = actor.getSnapshot();

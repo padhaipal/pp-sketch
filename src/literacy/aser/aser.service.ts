@@ -23,6 +23,7 @@ import {
   chooseBank,
   excludedPassageWords,
   newAserState,
+  redoFirstWord,
   remainingBankItems,
   withItem,
 } from './aser';
@@ -137,8 +138,16 @@ export class AserService {
       prev.status === 'in_progress' &&
       prev.letterImage === 'pending'
     ) {
-      // The first-test letter image was never answered: no second chance —
-      // the letter level is failed and the game link opens the next lesson.
+      // The first-test letter image was never answered. The first time, the
+      // run's first word is asked again; the second time the letter level is
+      // failed and the game link opens the next lesson.
+      if (!prev.letterImageRedone && prev.used.word.length > 0) {
+        const redo = redoFirstWord(prev);
+        this.logger.log(
+          `planFreshLesson: ASER run ${prev.run} letter image unanswered for user ${userId} — asking the first word again`,
+        );
+        return this.deliver(userId, redo, redo.item!);
+      }
       const failed = failLetterImage(prev);
       this.logger.log(
         `planFreshLesson: ASER run ${prev.run} letter image unanswered for user ${userId} — letter level failed`,

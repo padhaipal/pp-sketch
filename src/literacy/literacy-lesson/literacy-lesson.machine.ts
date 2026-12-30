@@ -20,8 +20,11 @@ import {
   ASER_LETTER_IMAGE_CORRECT_STID,
   ASER_LETTER_IMAGE_INCORRECT_STID,
   ASER_LETTER_IMAGE_LETTERS,
+  ASER_LETTER_IMAGE_MIN_REACTION_MS,
+  ASER_LETTER_IMAGE_TRIES,
   ASER_LETTERS_FAILED_STID,
   ASER_SKIP_TO_LETTERS_STID,
+  namesJoinedImageLetters,
   type AserState,
 } from '../aser/aser';
 
@@ -105,6 +108,8 @@ interface Context {
   aserLetterImage: {
     letters: string[];
     wordIfPassed: string;
+    // Wrong answers on the image so far (ASER_LETTER_IMAGE_TRIES allowed).
+    misses?: number;
   } | null;
   // ASER test state riding along (aser/aser.ts). The machine never reads or
   // changes it; LiteracyLessonService advances it between turns. Null (or
@@ -143,6 +148,9 @@ type AnswerEvent = {
   // Length of the voice note in ms (media_details.duration_ms), for the
   // reading-speed gate on passage reads; null / absent = no gate.
   durationMs?: number | null;
+  // When the recording began, in ms after the previous turn's prompt was
+  // stored; null / absent = unknown.
+  startedAfterPromptMs?: number | null;
 };
 
 // The child tapped an option in the comprehension WhatsApp Flow and hit
@@ -201,10 +209,48 @@ const NO_IMAGE_LETTERS = new Set(['ञ', 'ण']);
 // (markLetter's rules and hardcodes), passes. Empty-safe: no answer = fail.
 function namesImageLetter(studentAnswer: string | undefined): boolean {
   if (!studentAnswer || studentAnswer.trim() === '') return false;
-  return ASER_LETTER_IMAGE_LETTERS.some((letter) =>
-    markLetter({ correctAnswer: letter, studentAnswer }),
+  return (
+    ASER_LETTER_IMAGE_LETTERS.some((letter) =>
+      markLetter({ correctAnswer: letter, studentAnswer }),
+    ) || namesJoinedImageLetters(studentAnswer)
   );
 }
+
+function saysWord(context: Context, event: Events): boolean {
+  return (
+    event.type === 'ANSWER' &&
+    !!event.studentAnswer?.trim() &&
+    markWord({
+      correctAnswer: context.word,
+      studentAnswer: event.studentAnswer,
+    })
+  );
+}
+
+// Second chance (2026-12): during a word's letter drill the child says the
+// word itself. It is marked right, exactly like a right answer on a retry
+// (`…-word-complete-correct-retry`, no score change), and the drill ends.
+// Checked after the right answers to the drill's own prompt. wordErrors >= 1
+// = the word was shown and missed, so this never fires in the ASER letter
+// test, where `word` has not been shown yet.
+const missedWordSaid = ({
+  context,
+  event,
+}: {
+  context: Context;
+  event: Events;
+}): boolean => context.wordErrors >= 1 && saysWord(context, event);
+const END_LETTER_DRILL = {
+  type: 'resetToZero',
+  params: {
+    keys: [
+      'imageErrors',
+      'letterErrors',
+      'letterImageErrors',
+      'letterNoImageErrors',
+    ] as CounterKey[],
+  },
+} as const;
 
 // ASER letter test on the first-test letter image path: a wrong answer now
 // fails it (→ the game link, ending the lesson).
@@ -897,12 +943,27 @@ export const machine = setup({
     },
 
     // First-test letter image: one image of ASER_LETTER_IMAGE_LETTERS, "say
-    // any letter you can see". One try. A named letter starts the ASER letter
-    // test (the service appends its opening stid); none ends the lesson on
-    // the game link.
+    // any letter you can see". Two tries. The first word itself, said now, is
+    // right on a retry. A named letter starts the ASER letter test (the
+    // service appends its opening stid); none ends the lesson on the game link.
     aserLetterImage: {
       on: {
         ANSWER: [
+          // Second chance: the reply is the first word, said again.
+          {
+            guard: ({ context, event }) => saysWord(context, event),
+            target: 'complete',
+            actions: [
+              { type: 'clearPendingScores' },
+              assign({
+                answerCorrect: () => true,
+                answer: ({ context }) => context.word,
+                stateTransitionId: ({ context }) =>
+                  `${context.word}-word-complete-correct-retry`,
+                aserLetterImage: () => null,
+              }),
+            ],
+          },
           {
             guard: ({ context, event }) =>
               event.type === 'ANSWER' &&
@@ -929,6 +990,41 @@ export const machine = setup({
                   },
                   aserLetterImage: null,
                 };
+              }),
+            ],
+          },
+          // Recorded before the image could be seen: not an answer to it.
+          // Show the image again, no try used.
+          {
+            guard: ({ event }) =>
+              event.type === 'ANSWER' &&
+              event.startedAfterPromptMs != null &&
+              event.startedAfterPromptMs < ASER_LETTER_IMAGE_MIN_REACTION_MS,
+            target: 'aserLetterImage',
+            actions: [
+              { type: 'clearPendingScores' },
+              assign({
+                answerCorrect: () => null,
+                stateTransitionId: () => ASER_SKIP_TO_LETTERS_STID,
+              }),
+            ],
+          },
+          // First unclear answer: show the image again.
+          {
+            guard: ({ context }) =>
+              context.aserLetterImage != null &&
+              (context.aserLetterImage.misses ?? 0) + 1 <
+                ASER_LETTER_IMAGE_TRIES,
+            target: 'aserLetterImage',
+            actions: [
+              { type: 'clearPendingScores' },
+              assign({
+                answerCorrect: () => false,
+                stateTransitionId: () => ASER_SKIP_TO_LETTERS_STID,
+                aserLetterImage: ({ context }) => ({
+                  ...context.aserLetterImage!,
+                  misses: (context.aserLetterImage!.misses ?? 0) + 1,
+                }),
               }),
             ],
           },
@@ -1004,6 +1100,39 @@ export const machine = setup({
               { type: 'dropFirstWrongLetter' },
             ],
           },
+          // Second chance (sentence drill): the child said the drilled word —
+          // back to the sentence.
+          {
+            guard: ({ context, event }) =>
+              context.sentence != null && missedWordSaid({ context, event }),
+            target: 'sentence',
+            actions: [
+              { type: 'clearPendingScores' },
+              END_LETTER_DRILL,
+              assign({
+                answerCorrect: () => true,
+                wrongLetters: () => [],
+                stateTransitionId: () =>
+                  'sentence-word-sentence-correct-retrySentence',
+              }),
+            ],
+          },
+          // Second chance: the child said the lesson's word — right on a retry.
+          {
+            guard: missedWordSaid,
+            target: 'complete',
+            actions: [
+              { type: 'clearPendingScores' },
+              END_LETTER_DRILL,
+              assign({
+                answerCorrect: () => true,
+                answer: ({ context }) => context.word,
+                wrongLetters: () => [],
+                stateTransitionId: ({ context }) =>
+                  `${context.word}-word-complete-correct-retry`,
+              }),
+            ],
+          },
           // First-test letter image path: this wrong answer fails the ASER
           // letter test — end the lesson on the game link.
           {
@@ -1067,6 +1196,39 @@ export const machine = setup({
               assign({
                 stateTransitionId: ({ context }) =>
                   `${context.wrongLetters[0]}-image-letterImage-correct`,
+              }),
+            ],
+          },
+          // Second chance (sentence drill): the child said the drilled word —
+          // back to the sentence.
+          {
+            guard: ({ context, event }) =>
+              context.sentence != null && missedWordSaid({ context, event }),
+            target: 'sentence',
+            actions: [
+              { type: 'clearPendingScores' },
+              END_LETTER_DRILL,
+              assign({
+                answerCorrect: () => true,
+                wrongLetters: () => [],
+                stateTransitionId: () =>
+                  'sentence-word-sentence-correct-retrySentence',
+              }),
+            ],
+          },
+          // Second chance: the child said the lesson's word — right on a retry.
+          {
+            guard: missedWordSaid,
+            target: 'complete',
+            actions: [
+              { type: 'clearPendingScores' },
+              END_LETTER_DRILL,
+              assign({
+                answerCorrect: () => true,
+                answer: ({ context }) => context.word,
+                wrongLetters: () => [],
+                stateTransitionId: ({ context }) =>
+                  `${context.word}-word-complete-correct-retry`,
               }),
             ],
           },
@@ -1134,6 +1296,39 @@ export const machine = setup({
                   `${context.wrongLetters[1]}-letterImage-routeWrongLetter-correct-more`,
               }),
               { type: 'dropFirstWrongLetter' },
+            ],
+          },
+          // Second chance (sentence drill): the child said the drilled word —
+          // back to the sentence.
+          {
+            guard: ({ context, event }) =>
+              context.sentence != null && missedWordSaid({ context, event }),
+            target: 'sentence',
+            actions: [
+              { type: 'clearPendingScores' },
+              END_LETTER_DRILL,
+              assign({
+                answerCorrect: () => true,
+                wrongLetters: () => [],
+                stateTransitionId: () =>
+                  'sentence-word-sentence-correct-retrySentence',
+              }),
+            ],
+          },
+          // Second chance: the child said the lesson's word — right on a retry.
+          {
+            guard: missedWordSaid,
+            target: 'complete',
+            actions: [
+              { type: 'clearPendingScores' },
+              END_LETTER_DRILL,
+              assign({
+                answerCorrect: () => true,
+                answer: ({ context }) => context.word,
+                wrongLetters: () => [],
+                stateTransitionId: ({ context }) =>
+                  `${context.word}-word-complete-correct-retry`,
+              }),
             ],
           },
           // Student got the letter wrong, it is their first attempt.
@@ -1298,6 +1493,39 @@ export const machine = setup({
               }),
               { type: 'dropFirstWrongLetter' },
               { type: 'resetToZero', params: { keys: 'letterNoImageErrors' } },
+            ],
+          },
+          // Second chance (sentence drill): the child said the drilled word —
+          // back to the sentence.
+          {
+            guard: ({ context, event }) =>
+              context.sentence != null && missedWordSaid({ context, event }),
+            target: 'sentence',
+            actions: [
+              { type: 'clearPendingScores' },
+              END_LETTER_DRILL,
+              assign({
+                answerCorrect: () => true,
+                wrongLetters: () => [],
+                stateTransitionId: () =>
+                  'sentence-word-sentence-correct-retrySentence',
+              }),
+            ],
+          },
+          // Second chance: the child said the lesson's word — right on a retry.
+          {
+            guard: missedWordSaid,
+            target: 'complete',
+            actions: [
+              { type: 'clearPendingScores' },
+              END_LETTER_DRILL,
+              assign({
+                answerCorrect: () => true,
+                answer: ({ context }) => context.word,
+                wrongLetters: () => [],
+                stateTransitionId: ({ context }) =>
+                  `${context.word}-word-complete-correct-retry`,
+              }),
             ],
           },
           // First-test letter image path: this wrong answer fails the ASER

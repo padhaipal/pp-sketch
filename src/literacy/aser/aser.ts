@@ -97,11 +97,15 @@ export const ASER_STORY_PASSAGE_LEVEL = 10;
 // Only in a student's FIRST run (run 1, started at words): when its first
 // word is wrong there is no letter drill on that word — the lesson jumps to
 // the letter level and shows ONE image of these letters, asking for any of
-// them (no second chance; an empty or late answer is a fail).
-// - Any of them named (markLetter, the letter on its own) → the normal
+// them. Two tries; a reply recorded before the image could be seen uses none.
+// Left unanswered: the first word is asked once more, then it is a fail.
+// - The first word itself, said now → the word counts as right (second
+//   chance below) and the word test goes on.
+// - Any of them named (markLetter, the letter on its own; or the letters read
+//   in one go, namesJoinedImageLetters) → the normal
 //   letter test. If that passes, the word test goes on with its one wrong
 //   word; if it fails → the game link (below).
-// - None named → the letter level is failed (0 right / 1 wrong) → the game
+// - None named twice → the letter level is failed (0 right / 1 wrong) → the game
 //   link.
 // Game link: the run ends (beginner → placed at level 2), क ब र स are set to
 // ASER_GAME_LINK_SCORE and the lesson completes on a game-link stid (text
@@ -114,6 +118,36 @@ export const ASER_LETTER_IMAGE_LETTERS: readonly string[] = [
   'क',
   'ज',
 ];
+// Letters read in one go: the engines glue र ल म क ज into one or two
+// "words" (रमलगज), which markLetter's letter-on-its-own rule never accepts.
+// Real transcripts, accepted as heard (compared without spaces /
+// punctuation, one engine at a time):
+export const ASER_LETTER_IMAGE_HEARD_AS: ReadonlySet<string> = new Set([
+  'रमलगज',
+  'रमलगज्ज',
+  'रामलगंज',
+]);
+// …and any other short run of consonants holding at least this many of the
+// five. Four, so that an ordinary word (कमल has three) is not enough.
+export const ASER_LETTER_IMAGE_MIN_JOINED = 4;
+const ASER_LETTER_IMAGE_MAX_CONSONANTS = 6;
+export function namesJoinedImageLetters(studentAnswer: string): boolean {
+  return studentAnswer.split('~').some((transcript) => {
+    const joined = transcript.normalize('NFC').replace(/[^\p{L}\p{M}]/gu, '');
+    if (ASER_LETTER_IMAGE_HEARD_AS.has(joined)) return true;
+    const consonants: string[] = joined.match(/[क-ह]/g) ?? [];
+    return (
+      consonants.length <= ASER_LETTER_IMAGE_MAX_CONSONANTS &&
+      ASER_LETTER_IMAGE_LETTERS.filter((l) => consonants.includes(l)).length >=
+        ASER_LETTER_IMAGE_MIN_JOINED
+    );
+  });
+}
+// Answers allowed on the image before it is a fail.
+export const ASER_LETTER_IMAGE_TRIES = 2;
+// A recording that began sooner than this after the image was sent cannot be
+// an answer to it (the child was still answering the word).
+export const ASER_LETTER_IMAGE_MIN_REACTION_MS = 3_000;
 export const ASER_SKIP_TO_LETTERS_STID = 'word-aser-skipToLetters';
 // Followed by the letter test's own opening stid
 // (`${letter}-word-routeWrongLetter-drillLetters`, appended by the service).
@@ -202,6 +236,12 @@ export interface AserState {
   // First-test letter image (run 1 only): pending while the image awaits
   // its answer, then passed / failed. Undefined when it was never shown.
   letterImage?: 'pending' | 'passed' | 'failed';
+  // The image was left unanswered once and the first word asked again.
+  letterImageRedone?: boolean;
+  // Second chance (2026-12): the state just before a word's miss was counted,
+  // kept until the child's next answer (or while the letter image is
+  // pending). Saying the word then replaces the miss with a right answer.
+  beforeMiss?: Omit<AserState, 'beforeMiss'>;
 }
 
 export function newAserState(
@@ -362,12 +402,18 @@ export function aserLetterImageOffered(state: AserState): boolean {
   );
 }
 
-// No letter on the image named (or no answer in time): the letter level is
+function withoutBeforeMiss(state: AserState): AserState {
+  if (!state.beforeMiss) return state;
+  const { beforeMiss: _beforeMiss, ...rest } = state;
+  return rest;
+}
+
+// No letter on the image named (or left unanswered twice): the letter level is
 // failed with one wrong answer, which ends the run.
 export function failLetterImage(state: AserState): AserState {
   const prev = state.counts.letter;
   const s: AserState = {
-    ...state,
+    ...withoutBeforeMiss(state),
     letterImage: 'failed',
     counts: {
       ...state.counts,
@@ -376,6 +422,20 @@ export function failLetterImage(state: AserState): AserState {
     outcomes: { ...state.outcomes, letter: 'failed' },
   };
   return afterDecision(s, 'letter');
+}
+
+// The letter image was never answered: the run goes back to its first word,
+// as if not yet asked. Once per run (letterImageRedone).
+export function redoFirstWord(state: AserState): AserState {
+  const { beforeMiss: _beforeMiss, letterImage: _image, ...rest } = state;
+  return {
+    ...rest,
+    stage: 'word',
+    counts: { ...state.counts, word: { correct: 0, incorrect: 0 } },
+    wordDrills: [],
+    item: { stage: 'word', value: state.used.word[0] },
+    letterImageRedone: true,
+  };
 }
 
 // Records a drill word from a paragraph read (kept out of the story).
@@ -442,6 +502,10 @@ export interface AserLetterCounts {
 //   `…-word-correct-last` style return) and that word becomes the item.
 // - Otherwise the item's FIRST answer is counted (answerCorrect).
 // - A drill word chosen during a paragraph read is kept out of the story.
+// - Second chance: the word said on the answer right after its miss counts as
+//   right. Once a letter drill has moved on (the child has been helped), a
+//   right word still ends the lesson as correct but the miss stands.
+export const WORD_SECOND_CHANCE_STID_SUFFIX = '-word-complete-correct-retry';
 export const SENTENCE_DRILL_WORD_STID_SUFFIX = '-sentence-word-drillWord';
 export function applyAserTurn(
   state: AserState,
@@ -455,7 +519,16 @@ export function applyAserTurn(
     lettersAfter: AserLetterCounts | null;
   },
 ): AserState {
-  let s = state;
+  const beforeMiss = state.beforeMiss;
+  const current = withoutBeforeMiss(state);
+  if (
+    beforeMiss &&
+    turn.word === beforeMiss.item?.value &&
+    turn.stateTransitionId.endsWith(WORD_SECOND_CHANCE_STID_SUFFIX)
+  ) {
+    return recordAserAnswer(beforeMiss, true);
+  }
+  let s: AserState = current;
   const before = turn.lettersBefore;
   const after = turn.lettersAfter;
   if (
@@ -509,6 +582,14 @@ export function applyAserTurn(
     turn.stateTransitionId.endsWith(SENTENCE_DRILL_WORD_STID_SUFFIX)
   ) {
     s = recordParagraphDrill(s, turn.word);
+  }
+  if (s.status === 'in_progress') {
+    const missedWord =
+      current.item?.stage === 'word' &&
+      !current.item.answered &&
+      s.counts.word.incorrect > current.counts.word.incorrect;
+    if (missedWord) return { ...s, beforeMiss: current };
+    if (beforeMiss && s.letterImage === 'pending') return { ...s, beforeMiss };
   }
   return s;
 }

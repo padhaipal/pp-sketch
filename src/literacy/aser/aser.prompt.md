@@ -44,14 +44,16 @@ right first word are unchanged.
 1. First word wrong → no letter drill on it. Stid `word-aser-skipToLetters`
    shows ONE image of र ल म क ज: "say any letter". Word test: 0–1,
    undecided. `AserState.letterImage = 'pending'`, stage letter.
-2. Image, one try. Any pictured letter said on its own (markLetter's rules
+2. Image, two tries (see Second chance). Any pictured letter said on its own (markLetter's rules
    and hardcodes) passes; other letters don't matter; empty = fail.
    - Pass → `aser-letterImage-correct` + the letter test's normal opening
      stid. `letterImage = 'passed'`; the image itself is not counted.
-   - Fail → letter level failed 0–1, run over (beginner → level 2), game
+   - Fail (both tries) → letter level failed 0–1, run over (beginner → level 2), game
      link stid `aser-letterImage-incorrect`.
-   - No answer before the lesson goes stale (2 min) = fail: the next
-     message gets the game link + the new lesson's word (no stale prompt).
+   - No answer before the lesson goes stale (4 min 58 s): the first word is
+     asked again, as if new (`letterImageRedone`). Unanswered a second time
+     = fail: the next message gets the game link + the new lesson's word (no
+     stale prompt).
 3. Normal letter test (4 right / 7 wrong). Pass → the word test goes on
    with its one wrong word, normal rules. Fail → run over (beginner),
    game link stid `aser-letters-failed` (instead of the `…-last` return to a
@@ -61,6 +63,24 @@ right first word are unchanged.
    whole / half number, so word selection treats them as graded); the
    chained next lesson is a normal level-2 word selected after that write
    (`${word}-start-word-initial` follows in the same reply).
+
+## 2026-12: second chance
+
+Decided with Tom after two first tests on 20–21 Dec were failed at the image
+by children who reached lesson level 8 within 20 minutes.
+
+- Letters read in one go (रमलगज) pass the image: a hard-coded list of real
+  transcripts, or at least four of the five letters in one engine's short
+  transcript (`namesJoinedImageLetters`). कमल (three) does not.
+- A reply recorded before the image could be seen (it began under 3 s after
+  the image was sent) uses no try: the image is shown again.
+- The first word said at the image counts as right: the miss is replaced and
+  the word test goes on.
+- Any word of the word test: said on the answer right after its miss, it
+  counts as right (`AserState.beforeMiss` holds the state to go back to, fast
+  jump included). After that the drill has helped the child, so a right word
+  ends the lesson as correct but the miss stands. A miss that already ended
+  the run is not reopened.
 
 ## Routing (`recordAserAnswer`)
 

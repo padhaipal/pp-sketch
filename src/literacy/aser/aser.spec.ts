@@ -9,6 +9,7 @@ import {
   ASER_BANKS,
   aserLetterImageOffered,
   failLetterImage,
+  namesJoinedImageLetters,
   aserMilestoneForHours,
   type AserStage,
   type AserState,
@@ -411,6 +412,28 @@ describe('first-test letter image', () => {
   });
 });
 
+describe('letters of the image read in one go', () => {
+  it.each([
+    'रमल गज्ज ~ रामलगंज ~ रमलगज', // a real first test, 20 Dec 2026
+    'रमलगज',
+    'रलमकज।',
+    'रा ला मा का',
+  ])('%s passes', (answer) => {
+    expect(namesJoinedImageLetters(answer)).toBe(true);
+  });
+
+  it.each([
+    'कमल',
+    'जलेबी',
+    'तेर ~ देर। ~ फिर',
+    'कम ~ जल ~ रल', // engines are never added together
+    'मेरा कमल का जूता लाल है', // a sentence that happens to hold them all
+    '',
+  ])('"%s" does not', (answer) => {
+    expect(namesJoinedImageLetters(answer)).toBe(false);
+  });
+});
+
 describe('passage word exclusion', () => {
   it('paragraphs exclude words drilled at the word level; the story also paragraph drills', () => {
     let s = withItem(fresh(), { stage: 'word', value: 'जय' });
@@ -443,7 +466,41 @@ describe('passage word exclusion', () => {
       s,
       turn(true, 'जय-letter-word-correct-last', 'जय'),
     );
-    expect(again).toBe(s);
+    expect(again.counts).toEqual(s.counts);
+    expect(again.item).toEqual(s.item);
+    expect(again.beforeMiss).toBeUndefined();
+  });
+
+  it('second chance: the word said on the very next answer replaces the miss', () => {
+    let s = answers(fresh(), [false]);
+    s = withItem(s, { stage: 'word', value: 'जय' });
+    const missed = applyAserTurn(
+      s,
+      turn(false, 'ज-word-routeWrongLetter-drillLetters', 'जय'),
+    );
+    // two wrong → the fast jump to letters…
+    expect(missed.counts.word).toEqual({ correct: 0, incorrect: 2 });
+    expect(missed.stage).toBe('letter');
+    // …undone when the word is said next
+    const right = applyAserTurn(
+      missed,
+      turn(true, 'जय-word-complete-correct-retry', 'जय'),
+    );
+    expect(right.counts.word).toEqual({ correct: 1, incorrect: 1 });
+    expect(right.stage).toBe('word');
+    expect(right.wordDrills).not.toContain('जय');
+    expect(right.beforeMiss).toBeUndefined();
+  });
+
+  it('the word said only after a letter of the drill was answered: the miss stands', () => {
+    let s = withItem(fresh(), { stage: 'word', value: 'जय' });
+    s = applyAserTurn(
+      s,
+      turn(false, 'ज-word-routeWrongLetter-drillLetters', 'जय'),
+    );
+    s = applyAserTurn(s, turn(true, 'जय-letter-word-correct-last', 'जय'));
+    s = applyAserTurn(s, turn(true, 'जय-word-complete-correct-retry', 'जय'));
+    expect(s.counts.word).toEqual({ correct: 0, incorrect: 1 });
   });
 });
 
