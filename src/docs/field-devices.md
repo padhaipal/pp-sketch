@@ -12,15 +12,95 @@ with `role = 'field_device'`.
 | School / referrer | none — its usage counts toward no school |
 | Onboarding | skipped (`UserService.isOnboarded` is true for every non-student role); no consent, name or birth year is collected |
 | Metrics | excluded from traction, leaderboards, test results and teacher counts — those queries select `role = 'student'` / `'education_official'` |
-| Still applies | ASER retests at 2 h / 5 h / … of use, the evening notifier, the morning update, hail-mary |
+| Still applies | ASER retests at 2 h / 5 h / … of use |
+| Never sent | the evening notifier, the morning update, hail-mary (since the child commands, below: the messages carry `via_device_user_id`) |
 | Role changes | `PATCH /users/:id` may change an account into or out of `field_device`. Nothing else on the row changes — and the first `levelN` afterwards permanently deletes everything that account ever sent the bot |
+
+## Several children on one phone
+
+Works on a `field_device` and on a teacher's own phone (`education_official`,
+the main case: do NOT convert a teacher to a field device). A stop-gap for
+the web app, which can use the same records.
+
+| Text (any case) | What happens |
+|---|---|
+| `Child Insha 6` | adds Insha, aged 6: starting letter scores, then the ASER test. Already listed (same name, age within a year) → switches to her |
+| `Child Insha 6 9876543210` | the same, with her home WhatsApp number |
+| `Child Insha` | switches to a listed Insha |
+| `Swap` | a WhatsApp list of the children, latest first; a tap switches. 10 fit; more → a "More names" row |
+| `New child` | a guest: like `levelN` below, but starting with the ASER test |
+
+**One record per child.** A child is a `users` row (`role = 'student'`, class =
+the teacher). Without a phone, `external_id` is `child:<id>`. Level, letter
+scores and ASER state are rows under that id, so "load Insha" is only using
+her id, and home and school use of a linked child need no sync.
+
+| Table / column | |
+|---|---|
+| `device_children` | who is on a phone's list; `home_phone` as given by staff |
+| `device_sessions` | who is reading now; `child_user_id` NULL = guest |
+| `media_metadata.via_device_user_id` | the shared phone a message came from; NULL = own phone |
+
+In the processor `device` is always the phone's account and `user` becomes the
+reader, carrying the PHONE's number as `external_id` so replies reach it.
+
+- **10 quiet minutes** end a named child's turn (`SESSION_IDLE_MS`): the next
+  voice note is answered with the list and is not stored.
+- **Commands pass the "consecutive" gate**; other messages sent while an answer
+  is being marked are still ignored. If the phone changed hands during marking,
+  the marks are kept and the old child's next word is not sent.
+- **ASER**: an unfinished test resumes. Swapping away from the first-test
+  letter picture restarts the run instead of failing it.
+
+### Home numbers
+
+| The number | Result |
+|---|---|
+| has a student account, child is new to the phone | that account goes on the list: no second test |
+| has a student account, child already has a school record | noted; a person joins them on the dashboard |
+| has never messaged | noted; its first message takes the child's record over, then normal parent onboarding |
+| staff, or another child on this phone (a sibling) | not linked |
+
+Joining (`DeviceChildrenService.merge`) moves every row to the home account,
+drops the second set of starting scores, renumbers ASER runs by date, adds up
+usage per day, and deletes the empty record. It cannot be undone.
+
+### What is kept
+
+| Who | Voice | Transcripts, letter scores, levels, ASER |
+|---|---|---|
+| Guest | deleted at the next hand-over, or at 24 h | the same |
+| Named child, no parent permission | deleted at 24 h (hourly job, so up to 25 h) | kept |
+| Child whose parent onboarded at home | kept, as at home | kept |
+
+`device-audio-purge.processor.ts` deletes the file, then sets `s3_key` NULL and
+`media_details.audio_deleted_at`. Only rows with `via_device_user_id` qualify,
+so nothing recorded before this release is touched. Not covered: the chat on the phone itself, WhatsApp's and the STT providers' own
+copies, database backups. **Alert on
+`pp_field_device_audio_purge_total{outcome="failed"}`.**
+
+### Dashboard
+
+`/onboarding` → Find → open the phone → "Children on this phone": Excel upload,
+home numbers, usage at school and home. API: `/device-children/:deviceId`
+(`device-children.controller.ts`). Up to 300 rows a file.
+
+### Deploy order
+
+wabot-sketch first (it must accept `list` items), then pp-sketch, then
+pp-dashboard.
+
+### Tests
+
+`device-children.db.spec.ts` runs the whole path over a real Postgres and is
+skipped without `TEST_DATABASE_URL`; its header says how to run it.
 
 ## Trigger phrases
 
 Only a `field_device` or `education_official` (any staff: teacher, BEO,
 DEO…) account (`TRIGGER_ROLES`, since 2026-12-08), only a WhatsApp **text**,
 only an **exact**
-match (lowercase, no spaces, nothing else). `Level5`, `level 5` and a spoken
+match (lowercase, no spaces, nothing else; the child commands above are the exception). `Level5`, `level 5` and a spoken
 "level five" are not triggers. Anything else is handled as any text is: the
 audio-only redirect.
 
@@ -44,7 +124,8 @@ morning update and hail-mary are unaffected.
 
 ### `level2` … `level12`
 
-Hands the phone to the next child:
+Hands the phone to the next child, as a guest (children on the phone's list
+keep their records):
 
 1. read every `s3_key` under the device's inbound rows
 2. delete those objects from the bucket

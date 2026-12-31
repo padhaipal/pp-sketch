@@ -74,6 +74,10 @@ export class MediaMetaDataEntity {
   @JoinColumn({ name: 'user_id' })
   user: UserEntity | null;
 
+  // The shared phone this message was sent from; null = the user's own phone.
+  @Column({ type: 'uuid', nullable: true })
+  via_device_user_id: string | null;
+
   @Column({ type: 'boolean', default: false })
   rolled_back: boolean;
 

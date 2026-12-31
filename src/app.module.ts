@@ -21,6 +21,7 @@ import { OutboundMessageModule } from './outbound-messages/outbound-message.modu
 import { OnboardingModule } from './onboarding/onboarding.module';
 import { GeoEntityModule } from './geo-entities/geo-entity.module';
 import { TestResultsModule } from './literacy/score/test-results.module';
+import { DeviceChildrenModule } from './field-devices/device-children.module';
 // TEMPORARY(field-worker): remove with the worker dashboard
 import { FieldWorkerModule } from './field-worker/field-worker.module';
 import { ApiKeyGuard } from './auth/api-key.guard';
@@ -41,6 +42,7 @@ import { ApiKeyGuard } from './auth/api-key.guard';
     OnboardingModule,
     GeoEntityModule,
     TestResultsModule,
+    DeviceChildrenModule,
     // TEMPORARY(field-worker): remove with the worker dashboard
     FieldWorkerModule,
   ],

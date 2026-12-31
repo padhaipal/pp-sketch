@@ -147,6 +147,16 @@ function makeMocks(
     }),
     rollback: jest.fn().mockResolvedValue(undefined),
   };
+  // Shared phones: no child session, nobody listed, nobody waiting.
+  const deviceChildren = {
+    session: jest.fn().mockResolvedValue(null),
+    startSession: jest.fn().mockResolvedValue(undefined),
+    touch: jest.fn().mockResolvedValue(undefined),
+    list: jest.fn().mockResolvedValue([]),
+    findListed: jest.fn().mockResolvedValue(null),
+    addChild: jest.fn(),
+    adoptForHomePhone: jest.fn().mockResolvedValue(null),
+  };
 
   return {
     userService,
@@ -156,6 +166,7 @@ function makeMocks(
     userActivityService,
     outboundMessages,
     onboardingService,
+    deviceChildren,
   };
 }
 
@@ -172,6 +183,7 @@ async function runJob(
     mocks.userActivityService as any,
     mocks.outboundMessages as any,
     mocks.onboardingService as any,
+    mocks.deviceChildren as any,
   );
 }
 
@@ -3154,7 +3166,8 @@ describe('processWabotInboundJob — field-device triggers', () => {
         expect(mocks.mediaMetaDataService.createTextMedia).toHaveBeenCalledWith(
           {
             text: `level${String(level)}`,
-            user: DEVICE,
+            // Marks the guest's recordings for the 24 h deletion.
+            user: { ...DEVICE, via_device_user_id: 'device-1' },
             media_details: { field_device_trigger: true },
           },
         );
@@ -3162,17 +3175,13 @@ describe('processWabotInboundJob — field-device triggers', () => {
           1,
         );
         expect(mocks.literacyLessonService.processAnswer).toHaveBeenCalledWith({
-          user: DEVICE,
+          user: { ...DEVICE, via_device_user_id: 'device-1' },
           user_message_id: 'trigger-entity-1',
           forced_level: level,
         });
         expect(mockClearMute).toHaveBeenCalledWith('device-1');
-        expect(rearmHailMary).toHaveBeenCalledWith(
-          expect.objectContaining({
-            user_id: 'device-1',
-            user_message_id: 'trigger-entity-1',
-          }),
-        );
+        // No nudge on a shared phone.
+        expect(rearmHailMary).not.toHaveBeenCalled();
 
         // Wipe FIRST (or it would delete the trigger row), then the row, the
         // lesson, the mute clear, the send.
@@ -3354,5 +3363,245 @@ describe('processWabotInboundJob — field-device triggers', () => {
       expect(mocks.userService.isOnboarded).not.toHaveBeenCalled();
       expect(mocks.onboardingService.handleTurn).not.toHaveBeenCalled();
     });
+  });
+});
+
+// ─── shared phones: child commands (2026-12) ─────────────────────────────────
+// Behaviour over real tables is in field-devices/device-children.db.spec.ts;
+// here: routing, and what must not happen.
+
+describe('processWabotInboundJob — child commands', () => {
+  const INSHA = '11111111-1111-4111-8111-111111111111';
+  const DEVICE = {
+    id: 'device-1',
+    external_id: '+910000000001',
+    role: 'field_device',
+  };
+  const CHILD = {
+    id: INSHA,
+    external_id: `child:${INSHA}`,
+    role: 'student',
+    name: 'Insha',
+  };
+  const LISTED = { id: INSHA, name: 'Insha', age: 6 };
+  const named = (over = {}) => ({
+    child: CHILD,
+    name: 'Insha',
+    idle: false,
+    ...over,
+  });
+
+  function shared(role = 'field_device') {
+    const mocks = makeMocks();
+    mocks.userService.find.mockImplementation((o: { id?: string }) =>
+      Promise.resolve(o.id === INSHA ? CHILD : { ...DEVICE, role }),
+    );
+    mocks.mediaMetaDataService.createTextMedia.mockResolvedValue({
+      id: 'anchor-1',
+    });
+    mocks.deviceChildren.list.mockResolvedValue([LISTED]);
+    mocks.deviceChildren.findListed.mockResolvedValue(LISTED);
+    return mocks;
+  }
+  const tap = (id: string) => {
+    const job = makeTextJob('');
+    job.data.message = {
+      ...job.data.message,
+      type: 'interactive',
+      text: undefined,
+      interactive: { type: 'list_reply', list_reply: { id } },
+    } as any;
+    return job;
+  };
+  const sentMedia = (mocks: ReturnType<typeof makeMocks>) =>
+    mocks.wabotOutbound.sendMessage.mock.calls[0][0].media;
+
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    mockGetMuteState.mockResolvedValue('none');
+    mockClearMute.mockResolvedValue(true);
+  });
+  afterEach(() => {
+    jest.clearAllMocks();
+    jest.restoreAllMocks();
+  });
+
+  it('Swap sends the list and starts nothing', async () => {
+    const mocks = shared();
+    await runJob(makeTextJob('Swap'), mocks);
+    expect(sentMedia(mocks)[0].list.rows).toEqual([
+      {
+        id: `device-child:pick:${INSHA}`,
+        title: 'Insha',
+        description: '6 साल',
+      },
+    ]);
+    expect(mocks.literacyLessonService.processAnswer).not.toHaveBeenCalled();
+    expect(mocks.deviceChildren.startSession).not.toHaveBeenCalled();
+  });
+
+  it('Swap on an empty phone explains how to add a child', async () => {
+    const mocks = shared();
+    mocks.deviceChildren.list.mockResolvedValue([]);
+    await runJob(makeTextJob('Swap'), mocks);
+    expect(sentMedia(mocks)[0].body).toContain('Child Insha 6');
+  });
+
+  it.each(['student', 'dev', null])(
+    'role %s: the commands do nothing',
+    async (role) => {
+      const mocks = shared(role as string);
+      mocks.mediaMetaDataService.findMediaByStateTransitionId.mockResolvedValue(
+        {
+          video: { id: 'v', wa_media_url: 'v' },
+        },
+      );
+      await runJob(makeTextJob('Child Insha 6'), mocks);
+      await runJob(tap(`device-child:pick:${INSHA}`), mocks);
+      expect(mocks.deviceChildren.addChild).not.toHaveBeenCalled();
+      expect(mocks.deviceChildren.startSession).not.toHaveBeenCalled();
+      expect(mocks.literacyLessonService.processAnswer).not.toHaveBeenCalled();
+    },
+  );
+
+  it('a tapped name: fresh lesson on the child’s record, answered on the phone', async () => {
+    const mocks = shared('education_official');
+    await runJob(tap(`device-child:pick:${INSHA}`), mocks);
+    expect(mocks.deviceChildren.startSession).toHaveBeenCalledWith(
+      'device-1',
+      INSHA,
+    );
+    const arg = mocks.literacyLessonService.processAnswer.mock.calls[0][0];
+    expect(arg.start_fresh).toBe(true);
+    expect(arg.user).toMatchObject({
+      id: INSHA,
+      external_id: DEVICE.external_id,
+      via_device_user_id: 'device-1',
+    });
+    expect(
+      mocks.wabotOutbound.sendMessage.mock.calls[0][0].user_external_id,
+    ).toBe(DEVICE.external_id);
+    expect(sentMedia(mocks)[0].body).toContain('Now reading: Insha');
+    // A teacher's own history is not a guest's: nothing is wiped.
+    expect(
+      mocks.mediaMetaDataService.deleteUserInboundMedia,
+    ).not.toHaveBeenCalled();
+    expect(mockClearMute).toHaveBeenCalledWith('device-1');
+  });
+
+  it('a voice note is stored and marked under the child reading', async () => {
+    const mocks = shared();
+    mocks.deviceChildren.session.mockResolvedValue(named());
+    mocks.userService.isOnboarded.mockReturnValue(false);
+    await runJob(createAudioJob(), mocks);
+    expect(
+      mocks.mediaMetaDataService.createWhatsappAudioMedia.mock.calls[0][0].user,
+    ).toMatchObject({ id: INSHA, via_device_user_id: 'device-1' });
+    expect(mocks.onboardingService.handleTurn).not.toHaveBeenCalled();
+    expect(mocks.deviceChildren.touch).toHaveBeenCalledWith('device-1');
+    // No nudge is armed for a shared phone.
+    const { rearmHailMary } = jest.requireMock(
+      '../../../notifier/hail-mary.processor',
+    );
+    expect(rearmHailMary).not.toHaveBeenCalled();
+  });
+
+  it('after a long silence it asks who is reading and stores nothing', async () => {
+    const mocks = shared();
+    mocks.deviceChildren.session.mockResolvedValue(named({ idle: true }));
+    await runJob(createAudioJob(), mocks);
+    expect(sentMedia(mocks)[0].type).toBe('list');
+    expect(
+      mocks.mediaMetaDataService.createWhatsappAudioMedia,
+    ).not.toHaveBeenCalled();
+  });
+
+  it('a swap during marking: the old child’s next word is not sent', async () => {
+    const mocks = shared();
+    mocks.deviceChildren.session
+      .mockResolvedValueOnce(named())
+      .mockResolvedValueOnce(
+        named({ child: { ...CHILD, id: 'ravi' }, name: 'Ravi' }),
+      );
+    await runJob(createAudioJob(), mocks);
+    expect(mocks.literacyLessonService.processAnswer).toHaveBeenCalledTimes(1);
+    expect(mocks.wabotOutbound.sendMessage).toHaveBeenCalledTimes(1);
+    expect(sentMedia(mocks)).toEqual([
+      { type: 'text', body: expect.stringContaining('Now reading: Ravi') },
+    ]);
+  });
+
+  it('New child wipes the phone’s own account and reads as a guest', async () => {
+    const mocks = shared();
+    await runJob(makeTextJob('new child'), mocks);
+    expect(
+      mocks.mediaMetaDataService.deleteUserInboundMedia,
+    ).toHaveBeenCalledWith('device-1');
+    expect(mocks.deviceChildren.startSession).toHaveBeenCalledWith(
+      'device-1',
+      null,
+    );
+    expect(
+      mocks.literacyLessonService.processAnswer.mock.calls[0][0].user,
+    ).toMatchObject({ id: 'device-1', via_device_user_id: 'device-1' });
+  });
+
+  it('a named child taking over from a guest wipes the guest', async () => {
+    const mocks = shared();
+    mocks.deviceChildren.session.mockResolvedValue({
+      child: null,
+      name: null,
+      idle: false,
+    });
+    await runJob(tap(`device-child:pick:${INSHA}`), mocks);
+    expect(
+      mocks.mediaMetaDataService.deleteUserInboundMedia,
+    ).toHaveBeenCalledWith('device-1');
+  });
+
+  it('levelN after a named child wipes only the phone’s own account', async () => {
+    const mocks = shared();
+    mocks.deviceChildren.session.mockResolvedValue(named());
+    await runJob(makeTextJob('level5'), mocks);
+    expect(
+      mocks.mediaMetaDataService.deleteUserInboundMedia.mock.calls,
+    ).toEqual([['device-1']]);
+    expect(mocks.deviceChildren.startSession).toHaveBeenCalledWith(
+      'device-1',
+      null,
+    );
+    expect(
+      mocks.literacyLessonService.processAnswer.mock.calls[0][0],
+    ).toMatchObject({ forced_level: 5, user: { id: 'device-1' } });
+  });
+
+  it('a failed hand-over is thrown for BullMQ to retry', async () => {
+    const mocks = shared();
+    mocks.literacyLessonService.processAnswer.mockRejectedValue(
+      new Error('boom'),
+    );
+    await expect(
+      runJob(tap(`device-child:pick:${INSHA}`), mocks),
+    ).rejects.toThrow('boom');
+    expect(mockTriggerCounter).toHaveBeenCalledWith(1, {
+      kind: 'pick',
+      outcome: 'error',
+    });
+  });
+
+  it('a first message from a waiting home number adopts the child instead of creating a user', async () => {
+    const mocks = shared();
+    mocks.userService.find.mockResolvedValue(null);
+    mocks.mediaMetaDataService.createTextMedia.mockResolvedValue({ id: 't' });
+    mocks.deviceChildren.adoptForHomePhone.mockResolvedValue({
+      ...CHILD,
+      external_id: '+910000000001',
+    });
+    await runJob(makeTextJob('hello'), mocks);
+    expect(mocks.userService.create).not.toHaveBeenCalled();
+    expect(mocks.onboardingService.handleTurn).toHaveBeenCalledWith(
+      expect.objectContaining({ user: expect.objectContaining({ id: INSHA }) }),
+    );
   });
 });

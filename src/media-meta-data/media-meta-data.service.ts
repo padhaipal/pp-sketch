@@ -257,6 +257,7 @@ export class MediaMetaDataService {
         media_type: 'audio',
         source: 'whatsapp',
         user_id: userId,
+        via_device_user_id: validated.user?.via_device_user_id ?? null,
         rolled_back: false,
       });
       entity = await this.mediaRepo.save(entity);
@@ -371,6 +372,17 @@ export class MediaMetaDataService {
     );
 
     if (successfulStt.length === 0 && sttPromises.length > 0) {
+      // The row never learns its s3_key on this path, so the 24 h deletion
+      // could not find a shared phone's recording: remove it now.
+      if (validated.user?.via_device_user_id) {
+        await this.mediaBucket
+          .delete(s3Key)
+          .catch((err: Error) =>
+            this.logger.error(
+              `createWhatsappAudioMedia: untranscribed device recording ${entity.id} NOT deleted: ${err.message}`,
+            ),
+          );
+      }
       entity.status = 'failed';
       await this.mediaRepo.save(entity);
       this.logger.warn(
@@ -431,6 +443,7 @@ export class MediaMetaDataService {
       media_type: 'text',
       source,
       user_id: userId,
+      via_device_user_id: validated.user?.via_device_user_id ?? null,
       input_media_id: validated.input_media_id ?? null,
       media_details: validated.media_details ?? null,
       rolled_back: false,

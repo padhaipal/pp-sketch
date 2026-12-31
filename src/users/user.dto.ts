@@ -41,6 +41,10 @@ export interface User {
   // only — never UserService.find() (the inbound processor's lookup).
   deleted_at: Date | null;
   created_at: Date;
+  // Never stored on the row. Set by the inbound processor when this user is
+  // reading on a shared phone (docs/field-devices.md): the phone's users.id.
+  // `external_id` is then the PHONE's number, so replies reach the phone.
+  via_device_user_id?: string;
 }
 
 // users.role is plain text (no CHECK since AddStaffFieldsToUsers); this list

@@ -14,6 +14,7 @@ import {
   USAGE_PASS_MINUTES,
 } from './test-results.service';
 import { PiiAccessService } from '../../users/pii-access.service';
+import { isPhoneless } from '../../users/phoneless';
 import { ANONYMOUS, type ViewerContext } from '../../auth/viewer';
 import {
   piiSubjects,
@@ -1784,7 +1785,7 @@ export class DashboardScoresService {
       return {
         student_id: r.student_id,
         label: studentLabel(r.name, ordinal.get(r.student_id) ?? 0),
-        phone: r.external_id,
+        phone: isPhoneless(r.external_id) ? '' : r.external_id,
         name: r.name,
         // As stored; scores() masks per viewer before responding.
         pii: 'full',

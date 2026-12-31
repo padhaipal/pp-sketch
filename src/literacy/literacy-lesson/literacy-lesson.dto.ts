@@ -39,6 +39,10 @@ export interface ProcessAnswerOptions {
   // (floor, MAX_LESSON_LEVEL, MAX_LESSON_LEVEL_CAP) still apply. Mutually
   // exclusive with transcripts and comprehension_answer_id.
   forced_level?: number;
+  // Shared phone handed to this child: start a fresh lesson whatever is in
+  // flight, at the level the normal rules give (an unfinished ASER run
+  // resumes). Mutually exclusive with everything but `user` and the message.
+  start_fresh?: boolean;
 }
 
 export interface ProcessAnswerResult {
@@ -159,6 +163,24 @@ export function validateProcessAnswerOptions(
     }
   }
 
+  if (o.start_fresh !== undefined) {
+    if (typeof o.start_fresh !== 'boolean') {
+      throw new BadRequestException(
+        'processAnswer() options.start_fresh must be a boolean',
+      );
+    }
+    if (
+      o.start_fresh &&
+      (o.transcripts !== undefined ||
+        o.comprehension_answer_id !== undefined ||
+        o.forced_level !== undefined)
+    ) {
+      throw new BadRequestException(
+        'processAnswer() options.start_fresh cannot be combined with transcripts, comprehension_answer_id or forced_level',
+      );
+    }
+  }
+
   return {
     user: o.user as User,
     transcripts: o.transcripts as MediaMetaData[] | undefined,
@@ -166,5 +188,6 @@ export function validateProcessAnswerOptions(
     comprehension_answer_id: o.comprehension_answer_id,
     audio_duration_ms: o.audio_duration_ms,
     forced_level: o.forced_level,
+    start_fresh: o.start_fresh,
   };
 }

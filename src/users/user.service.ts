@@ -34,6 +34,7 @@ import {
   partitionUserIdentifiers,
   LiteracyTestScores,
 } from './user.dto';
+import { PHONELESS_PREFIX } from './phoneless';
 import { computeLiteracyTestScores } from '../literacy/score/literacy-test-scores';
 import { aserLevelHistory, computeAserTestScores } from '../literacy/aser/aser';
 
@@ -482,6 +483,30 @@ export class UserService {
     await this.scoreService.createSeedScores(user.id);
     await this.populateUserCache(user);
     return user;
+  }
+
+  // A child who reads only on a shared phone (docs/field-devices.md): a
+  // normal student without a number. `birthYear` comes from the stated age;
+  // no recording permission is stored, because no parent gave one.
+  async createPhoneless(options: {
+    name: string;
+    birthYear: number;
+    referrer_user_id: string | null;
+  }): Promise<User> {
+    const id = uuidv4();
+    const saved = await this.userRepo.save(
+      this.userRepo.create({
+        id,
+        external_id: `${PHONELESS_PREFIX}${id}`,
+        name: options.name,
+        birth_year: options.birthYear,
+        referrer_user_id: options.referrer_user_id,
+        role: 'student',
+      }),
+    );
+    await this.scoreService.createSeedScores(saved.id);
+    await this.populateUserCache(saved);
+    return saved;
   }
 
   // ─── Staff accounts (education officials) ─────────────────────────────

@@ -17,6 +17,7 @@ export const QUEUE_NAMES = {
   MEDIA_RELOAD_SWEEP: 'media-reload-sweep',
   TEST_RESULTS: 'test-results',
   TRACTION_WARM: 'traction-warm',
+  DEVICE_AUDIO_PURGE: 'device-audio-purge',
 } as const;
 
 const connection = new Redis(process.env.BULLMQ_REDIS_URL!, {
@@ -119,6 +120,12 @@ export const DEFAULT_JOB_OPTIONS: Record<string, JobsOptions> = {
     attempts: 1,
     removeOnComplete: true,
     removeOnFail: { count: 100 },
+  },
+  // Hourly deletion of shared-phone recordings: the next hour is the retry.
+  [QUEUE_NAMES.DEVICE_AUDIO_PURGE]: {
+    attempts: 1,
+    removeOnComplete: true,
+    removeOnFail: { count: 500 },
   },
 };
 
