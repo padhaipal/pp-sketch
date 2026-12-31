@@ -234,7 +234,7 @@ export class LiteracyLessonService {
           startFresh = true;
           lessonPath = 'forced-level';
           span.setAttribute('pp.lesson.forced_level', forcedLevel);
-        } else if (!currentState) {
+        } else if (!currentState || validated.start_fresh) {
           startFresh = true;
           lessonPath = 'fresh';
         } else {
@@ -294,6 +294,7 @@ export class LiteracyLessonService {
                 ? await this.aserService.planFreshLesson(
                     validated.user.id,
                     prevAser,
+                    validated.start_fresh === true,
                   )
                 : null;
           let input: InputFrom<typeof machine>;

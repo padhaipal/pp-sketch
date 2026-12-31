@@ -334,6 +334,8 @@ export async function rearmHailMaryBestEffort(options: {
   span: Span;
 }): Promise<void> {
   const { user, userMessageId, span } = options;
+  // A nudge belongs on the child's own phone, not on a shared one.
+  if (user.via_device_user_id) return;
   try {
     await rearmHailMary({
       user_id: user.id,

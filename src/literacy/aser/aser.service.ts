@@ -127,11 +127,25 @@ export class AserService {
   constructor(private readonly dataSource: DataSource) {}
 
   // `prev` is the latest lesson row's context.aser (null / undefined when
-  // that row is a normal lesson or there is none).
+  // that row is a normal lesson or there is none). `handedOver`: a shared
+  // phone has just been given back to this child.
   async planFreshLesson(
     userId: string,
     prev: AserState | null | undefined,
+    handedOver = false,
   ): Promise<AserPlan> {
+    if (
+      handedOver &&
+      prev?.status === 'in_progress' &&
+      prev.letterImage === 'pending'
+    ) {
+      // The phone was taken away while the letter image waited: that is not
+      // a wrong answer. Only one word had been asked, so begin the run again.
+      return this.drawNext(
+        userId,
+        newAserState(prev.run, prev.milestone, prev.bank, 'word'),
+      );
+    }
     if (
       prev &&
       prev.status === 'in_progress' &&

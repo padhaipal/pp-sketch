@@ -65,6 +65,12 @@ import {
   TRACTION_WARM_CRON,
 } from './users/traction.processor';
 
+import { DeviceChildrenService } from './field-devices/device-children.service';
+import {
+  DEVICE_AUDIO_PURGE_CRON,
+  processDeviceAudioPurgeJob,
+} from './field-devices/device-audio-purge.processor';
+
 const logger = new Logger('Bootstrap');
 
 async function bootstrap() {
@@ -123,6 +129,7 @@ async function bootstrap() {
   const cacheService = app.get(CacheService);
   const outboundMessageService = app.get(OutboundMessageService);
   const onboardingService = app.get(OnboardingService);
+  const deviceChildren = app.get(DeviceChildrenService);
 
   // BullMQ workers
   const wabotInboundWorker = createWorker<MessageJobDto>(
@@ -137,6 +144,7 @@ async function bootstrap() {
         userActivityService,
         outboundMessageService,
         onboardingService,
+        deviceChildren,
       );
     },
     // I/O-bound turn (audio download + STT + DB + outbound send); high
@@ -406,7 +414,33 @@ async function bootstrap() {
     logger.error(`worker(${QUEUE_NAMES.TRACTION_WARM}) ERROR ${err.message}`),
   );
 
-  logger.log('BullMQ workers started for all 13 queues');
+  // Shared phones: recordings of children without a parent's permission are
+  // deleted once 24 h old (docs/field-devices.md).
+  const deviceAudioPurgeQueue = createQueue(QUEUE_NAMES.DEVICE_AUDIO_PURGE);
+  await deviceAudioPurgeQueue.add(
+    'device-audio-purge-cron',
+    {},
+    { repeat: { pattern: DEVICE_AUDIO_PURGE_CRON } },
+  );
+  const deviceAudioPurgeWorker = createWorker(
+    QUEUE_NAMES.DEVICE_AUDIO_PURGE,
+    async () => {
+      await processDeviceAudioPurgeJob(dataSource, mediaBucket);
+    },
+    { concurrency: 1 },
+  );
+  deviceAudioPurgeWorker.on('failed', (job, err) =>
+    logger.error(
+      `worker(${QUEUE_NAMES.DEVICE_AUDIO_PURGE}) FAILED job id=${job?.id} err=${err.message}`,
+    ),
+  );
+  deviceAudioPurgeWorker.on('error', (err) =>
+    logger.error(
+      `worker(${QUEUE_NAMES.DEVICE_AUDIO_PURGE}) ERROR ${err.message}`,
+    ),
+  );
+
+  logger.log('BullMQ workers started for all 14 queues');
 
   await app.listen(process.env.PORT ?? 3000);
   logger.log(`Application listening on port ${process.env.PORT ?? 3000}`);

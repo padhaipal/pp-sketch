@@ -15,6 +15,8 @@ import {
   TestResultGeoEntityEntity,
   TestRunEntity,
 } from '../../literacy/score/test-results.entity';
+import { DeviceChildEntity } from '../../field-devices/device-child.entity';
+import { DeviceSessionEntity } from '../../field-devices/device-session.entity';
 // TEMPORARY(field-worker): remove with the worker dashboard
 import { FieldWorkerRecordEntity } from '../../field-worker/field-worker-record.entity';
 
@@ -36,6 +38,8 @@ export const AppDataSource = new DataSource({
     TestResultStudentEntity,
     TestResultGeoEntityEntity,
     TestRunEntity,
+    DeviceChildEntity,
+    DeviceSessionEntity,
     // TEMPORARY(field-worker): remove with the worker dashboard
     FieldWorkerRecordEntity,
   ],

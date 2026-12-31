@@ -53,6 +53,19 @@ import {
   parseTriggerPhrase,
 } from './trigger-phrases';
 import { clearMute, getMuteState, setMute } from '../../redis/mute';
+import {
+  CHILD_HELP_TEXT,
+  childPicker,
+  GUEST_TEXT,
+  HOME_NUMBER_NOTE,
+  NO_CHILDREN_TEXT,
+  NOT_LISTED_TEXT,
+  NOW_READING_TEXT,
+  parseDeviceCommand,
+} from '../../../field-devices/device-commands';
+import type { DeviceChildrenService } from '../../../field-devices/device-children.service';
+import type { User } from '../../../users/user.dto';
+import { FIELD_DEVICE_ROLE } from './trigger-phrases';
 
 const logger = new Logger('WabotInboundProcessor');
 
@@ -133,6 +146,7 @@ export async function processWabotInboundJob(
   userActivityService: UserActivityService,
   outboundMessages: OutboundMessageService,
   onboardingService: OnboardingService,
+  deviceChildren: DeviceChildrenService,
 ): Promise<void> {
   const payload = job.data;
 
@@ -182,13 +196,19 @@ export async function processWabotInboundJob(
         return;
       }
 
-      // 2. Consecutive message — ignore
-      if (payload.consecutive) {
+      // 2. Consecutive message — ignore. A child command (`Swap`, a tapped
+      // name…) is let through: dropped, the phone would go on marking the
+      // next child as the previous one. Step 3a checks who sent it.
+      const deviceCommand = parseDeviceCommand(payload.message);
+      const ignoreConsecutive = () => {
         path = 'consecutive-skip';
         logger.log(
           `Ignoring consecutive message from ${toLogId(payload.message.from)}`,
         );
         outcome = 'skipped';
+      };
+      if (payload.consecutive && !deviceCommand) {
+        ignoreConsecutive();
         return;
       }
 
@@ -196,6 +216,12 @@ export async function processWabotInboundJob(
       let user = await userService.find({
         external_id: payload.message.from,
       });
+
+      // 3a. Only a shared phone's commands may jump the queue.
+      if (payload.consecutive && !(user && canUseTriggers(user.role))) {
+        ignoreConsecutive();
+        return;
+      }
 
       if (!user) {
         path = 'new-user';
@@ -240,10 +266,17 @@ export async function processWabotInboundJob(
             }
           }
 
-          user = await userService.create({
-            external_id: payload.message.from,
-            referrer_external_id: referrerExternalId,
-          });
+          // A child already reading on a school phone whose home number
+          // staff noted: their record carries on here.
+          user =
+            (await deviceChildren.adoptForHomePhone(
+              payload.message.from,
+              referrerExternalId,
+            )) ??
+            (await userService.create({
+              external_id: payload.message.from,
+              referrer_external_id: referrerExternalId,
+            }));
         } catch (err) {
           logger.error(
             `Failed to create user ${toLogId(payload.message.from)}: ${(err as Error).message}`,
@@ -409,13 +442,65 @@ export async function processWabotInboundJob(
       // sent as text items after the stid media in step 9.
       let texts: string[] = [];
       let trigger: OutboundTrigger = 'inbound-reply';
+      // Sent before everything else in the turn ("Now reading: Insha").
+      const openingTexts: string[] = [];
+
+      // Shared phones: `device` is the phone's own account throughout; `user`
+      // becomes whoever is reading on it (4d).
+      const device: User = user;
+      const sharedPhone = canUseTriggers(device.role);
+      const sendToDevice = async (item: OutboundMediaItem): Promise<void> => {
+        const result = await wabotOutbound.sendMessage({
+          user_external_id: device.external_id,
+          wamid: payload.message.id,
+          consecutive: payload.consecutive,
+          media: [item],
+          otel_carrier: injectCarrierFromContext(ctx),
+        });
+        handleSendResult(result, 'device-children');
+      };
+      const sendPicker = async (page: number): Promise<void> => {
+        const children = await deviceChildren.list(device.id);
+        await sendToDevice(
+          children.length === 0
+            ? { type: 'text', body: NO_CHILDREN_TEXT }
+            : { type: 'list', list: childPicker(children, page) },
+        );
+      };
+      // Everything the phone's own account was sent: the guest's data.
+      const wipeGuest = async (): Promise<void> => {
+        // A failed wipe never blocks the new lesson: the data stays until the
+        // next wipe retries it, and the counter + error log make it visible.
+        try {
+          const wipe = await mediaMetaDataService.deleteUserInboundMedia(
+            device.id,
+          );
+          fieldDeviceWipe.add(1, { outcome: wipe.outcome });
+          span.setAttribute('pp.wipe.outcome', wipe.outcome);
+          span.setAttribute('pp.wipe.rows_deleted', wipe.rows_deleted);
+          span.setAttribute('pp.wipe.s3_objects', wipe.s3_objects);
+          span.setAttribute('pp.wipe.s3_failed', wipe.s3_failed);
+          logger.log(
+            `field-device wipe: user ${toLogId(device.external_id)} outcome=${wipe.outcome} rows_deleted=${String(wipe.rows_deleted)} s3_objects=${String(wipe.s3_objects)} s3_failed=${String(wipe.s3_failed)}`,
+          );
+        } catch (err) {
+          fieldDeviceWipe.add(1, { outcome: 'error' });
+          span.setAttribute('pp.wipe.outcome', 'error');
+          logger.error(
+            `field-device wipe FAILED for ${toLogId(device.external_id)} — previous data retained until the next wipe: ${(err as Error).message}`,
+          );
+        }
+      };
+      // The guest reads on the phone's own account; the marker puts their
+      // recordings under the 24 h deletion.
+      const guest: User = { ...device, via_device_user_id: device.id };
 
       // 4a. Trigger phrases (trigger-phrases.ts). Only a TRIGGER_ROLES
       // account's (field_device, education_official) TEXT that is exactly one
       // of the hardcoded phrases; every other text falls through to the
       // audio-only redirect.
       const triggerPhrase =
-        canUseTriggers(user.role) && payload.message.type === 'text'
+        sharedPhone && payload.message.type === 'text'
           ? parseTriggerPhrase(payload.message.text?.body ?? '')
           : null;
       if (triggerPhrase) {
@@ -462,7 +547,7 @@ export async function processWabotInboundJob(
       // and never for a trigger: a levelN sent mid-mute must still run. A
       // muted message is answered with mute-active and otherwise dropped:
       // not stored, not transcribed, not graded. Fails open (redis/mute.ts).
-      if (!triggerPhrase && canUseTriggers(user.role)) {
+      if (!triggerPhrase && !deviceCommand && sharedPhone) {
         const muteState = await getMuteState(user.id);
         span.setAttribute('pp.mute.state', muteState);
         if (muteState === 'muted') {
@@ -488,7 +573,141 @@ export async function processWabotInboundJob(
         }
       }
 
-      if (triggerPhrase?.kind === 'level') {
+      // 4c. Child commands (field-devices/device-commands.ts). `Swap` and
+      // anything that cannot be carried out is answered here; the rest set
+      // `handover` and go on to a fresh lesson below.
+      let handover: { child: User | null; texts: string[] } | null = null;
+      if (sharedPhone && deviceCommand) {
+        const command = deviceCommand;
+        path = `device-${command.kind}`;
+        span.setAttribute('pp.trigger.kind', command.kind);
+        span.setAttribute('pp.trigger.role', device.role ?? '');
+        const answered = () => {
+          fieldDeviceTrigger.add(1, { kind: command.kind, outcome: 'ok' });
+          outcome = 'success';
+        };
+        if (command.kind === 'swap') {
+          await sendPicker(command.page);
+          answered();
+          return;
+        }
+        if (command.kind === 'child-help') {
+          await sendToDevice({ type: 'text', body: CHILD_HELP_TEXT });
+          answered();
+          return;
+        }
+        if (command.kind === 'guest') {
+          handover = { child: null, texts: [GUEST_TEXT] };
+        } else {
+          let childId: string;
+          let name: string;
+          let note = '';
+          if (command.kind === 'pick') {
+            const listed = await deviceChildren.findListed(
+              device.id,
+              command.childId,
+            );
+            if (!listed) {
+              await sendToDevice({ type: 'text', body: NOT_LISTED_TEXT });
+              answered();
+              return;
+            }
+            ({ id: childId, name } = listed);
+          } else {
+            const added = await deviceChildren.addChild(device, command);
+            if (added.kind === 'needs-age') {
+              await sendToDevice({ type: 'text', body: CHILD_HELP_TEXT });
+              answered();
+              return;
+            }
+            if (added.kind === 'ambiguous') {
+              await sendPicker(0);
+              answered();
+              return;
+            }
+            ({ childId, name } = added);
+            if (added.home) {
+              note = `\n${HOME_NUMBER_NOTE[added.home]}`;
+              // Shown so that a wrong number is noticed at once.
+              if (added.homeName) note += ` (${added.homeName})`;
+            }
+          }
+          const child = await userService.find({ id: childId });
+          if (!child) throw new Error(`Device child ${childId} not found`);
+          handover = { child, texts: [`${NOW_READING_TEXT(name)}${note}`] };
+        }
+      }
+
+      // 4d. Whose message is it? A named child's own record, or the phone's
+      // account for a guest. An ordinary teacher's phone that never used the
+      // child commands stays exactly as it was.
+      const session =
+        sharedPhone && !handover
+          ? await deviceChildren.session(device.id)
+          : null;
+      if (session?.child && !triggerPhrase) {
+        if (session.idle) {
+          // Too long since the last message to assume it is the same child.
+          path = 'device-idle-ask';
+          await sendPicker(0);
+          outcome = 'success';
+          return;
+        }
+        user = {
+          ...session.child,
+          external_id: device.external_id,
+          via_device_user_id: device.id,
+        };
+        await deviceChildren.touch(device.id);
+      } else if (session || device.role === FIELD_DEVICE_ROLE) {
+        user = guest;
+      }
+
+      if (handover) {
+        // A named child, or a guest: a fresh lesson at their own level. A
+        // child who has none yet starts with the ASER test. Falls through to
+        // step 9 like the lesson paths.
+        const kind = deviceCommand!.kind;
+        try {
+          // The guest who had the phone before leaves nothing behind.
+          const previous = await deviceChildren.session(device.id);
+          if (handover.child === null || (previous && !previous.child)) {
+            await wipeGuest();
+          }
+          await deviceChildren.startSession(
+            device.id,
+            handover.child?.id ?? null,
+          );
+          user = handover.child
+            ? {
+                ...handover.child,
+                external_id: device.external_id,
+                via_device_user_id: device.id,
+              }
+            : guest;
+          const anchor = await mediaMetaDataService.createTextMedia({
+            text: kind,
+            user,
+            media_details: { field_device_trigger: true },
+          });
+          userMessageId = anchor.id;
+          const lesson = await literacyLessonService.processAnswer({
+            user,
+            user_message_id: userMessageId,
+            start_fresh: true,
+          });
+          await clearMute(device.id);
+          stateTransitionIds = [...lesson.stateTransitionIds];
+          sentenceText = lesson.sentenceText;
+          flowPassageText = lesson.flowPassageText;
+          openingTexts.push(...handover.texts);
+          trigger = 'field-device-trigger';
+        } catch (err) {
+          fieldDeviceTrigger.add(1, { kind, outcome: 'error' });
+          throw err;
+        }
+        fieldDeviceTrigger.add(1, { kind, outcome: 'ok' });
+      } else if (triggerPhrase?.kind === 'level') {
         // `levelN`: hand the phone to the next child. Wipe everything the
         // previous child sent, then start a fresh lesson at level N. Falls
         // through to step 9 like the lesson paths.
@@ -498,28 +717,11 @@ export async function processWabotInboundJob(
           // 1–3. Bucket objects, then the media rows (the cascade removes
           // transcripts, lesson states, graded scores and audit rows — which
           // leaves the seed scores as each letter's latest, i.e. weighting
-          // reset). A failed wipe never blocks the new lesson: the data
-          // stays until the next levelN retries it, and the counter + error
-          // log make that visible.
-          try {
-            const wipe = await mediaMetaDataService.deleteUserInboundMedia(
-              user.id,
-            );
-            fieldDeviceWipe.add(1, { outcome: wipe.outcome });
-            span.setAttribute('pp.wipe.outcome', wipe.outcome);
-            span.setAttribute('pp.wipe.rows_deleted', wipe.rows_deleted);
-            span.setAttribute('pp.wipe.s3_objects', wipe.s3_objects);
-            span.setAttribute('pp.wipe.s3_failed', wipe.s3_failed);
-            logger.log(
-              `field-device wipe: user ${toLogId(user.external_id)} outcome=${wipe.outcome} rows_deleted=${String(wipe.rows_deleted)} s3_objects=${String(wipe.s3_objects)} s3_failed=${String(wipe.s3_failed)}`,
-            );
-          } catch (err) {
-            fieldDeviceWipe.add(1, { outcome: 'error' });
-            span.setAttribute('pp.wipe.outcome', 'error');
-            logger.error(
-              `field-device wipe FAILED for ${toLogId(user.external_id)} — previous data retained until the next levelN: ${(err as Error).message}`,
-            );
-          }
+          // reset). Only the phone's own account: the children on its list
+          // keep their records. The next child is a guest.
+          await wipeGuest();
+          if (session) await deviceChildren.startSession(device.id, null);
+          user = guest;
 
           // 4. The trigger message itself anchors the new lesson row. It is
           // created AFTER the wipe, or the wipe would take it too (which is
@@ -537,7 +739,7 @@ export async function processWabotInboundJob(
           });
 
           // 5. A new child starts unmuted.
-          const muteCleared = await clearMute(user.id);
+          const muteCleared = await clearMute(device.id);
           span.setAttribute('pp.mute.cleared', muteCleared);
 
           await rearmHailMaryBestEffort({ user, userMessageId, span });
@@ -554,7 +756,7 @@ export async function processWabotInboundJob(
         }
         fieldDeviceTrigger.add(1, { kind: 'level', outcome: 'ok' });
       } else if (payload.message.type === 'interactive') {
-        // 4c. Comprehension flow submission (interactive → nfm_reply). The
+        // 4e. Comprehension flow submission (interactive → nfm_reply). The
         // answer id inside response_json is untrusted device input —
         // processAnswer validates it against the current lesson's passage and
         // returns {ignored: true} for anything mistimed or forged.
@@ -632,7 +834,7 @@ export async function processWabotInboundJob(
         });
         outcome = 'success';
         return;
-      } else if (!userService.isOnboarded(user)) {
+      } else if (!user.via_device_user_id && !userService.isOnboarded(user)) {
         // 5a. Parent onboarding gate. Un-onboarded users (post-cutoff, no
         // consent/birth year yet) send their voice notes to the onboarding
         // machine, classified per state. Falls through to step 9 like the
@@ -731,8 +933,28 @@ export async function processWabotInboundJob(
         );
       }
 
+      // 8a. The phone changed hands while this message was being marked: its
+      // reply would put the previous child's word in front of the next one.
+      // Their marks are saved; say who is reading instead.
+      if (user.via_device_user_id && !handover && !triggerPhrase) {
+        const now = await deviceChildren.session(device.id);
+        const nowReading = now?.child?.id ?? device.id;
+        if (nowReading !== user.id) {
+          await sendToDevice({
+            type: 'text',
+            body: now?.name ? NOW_READING_TEXT(now.name) : GUEST_TEXT,
+          });
+          path = 'device-changed-hands';
+          outcome = 'success';
+          return;
+        }
+      }
+
       // 9. Build outbound media
-      const outboundMedia: OutboundMediaItem[] = [];
+      const outboundMedia: OutboundMediaItem[] = openingTexts.map((body) => ({
+        type: 'text',
+        body,
+      }));
       const sentRecords: OutboundSentItem[] = [];
 
       for (const stid of stateTransitionIds) {

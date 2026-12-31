@@ -35,8 +35,17 @@ export interface OutboundFlowData {
   };
 }
 
+// An interactive list: a button that opens up to 10 tappable rows. Caps
+// (wabot rejects anything longer): title 24, description 72, button 20. The
+// tapped row's id comes back as interactive.list_reply.id.
+export interface OutboundListData {
+  body: string;
+  button: string;
+  rows: { id: string; title: string; description?: string }[];
+}
+
 export interface OutboundMediaItem {
-  type: 'audio' | 'video' | 'image' | 'sticker' | 'text' | 'flow';
+  type: 'audio' | 'video' | 'image' | 'sticker' | 'text' | 'flow' | 'list';
   url?: string;
   body?: string;
   // Optional MIME type hint (informational).
@@ -48,6 +57,8 @@ export interface OutboundMediaItem {
   state_transition_id?: string;
   // Required when type === 'flow'.
   flow?: OutboundFlowData;
+  // Required when type === 'list'.
+  list?: OutboundListData;
 }
 
 export interface SendMessageRequest {

@@ -69,6 +69,7 @@ export async function processHailMaryJob(
          WHERE user_id = $1
            AND source = 'whatsapp'
            AND rolled_back = false
+           AND via_device_user_id IS NULL
          ORDER BY created_at DESC
          LIMIT 1`,
         [job.data.user_id],

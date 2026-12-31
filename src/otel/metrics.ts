@@ -147,7 +147,7 @@ export const fieldDeviceTrigger = meter.createCounter(
   'pp.field_device.trigger_total',
   {
     description:
-      'Field-device trigger phrases handled (timerN / levelN), by kind and outcome.',
+      'Field-device trigger phrases handled (timerN / levelN / swap / child / guest), by kind and outcome.',
   },
 );
 
@@ -164,6 +164,16 @@ export const fieldDeviceWipe = meter.createCounter(
   {
     description:
       'Field-device data wipes run by a levelN trigger, by outcome (s3_failed = rows kept for retry).',
+  },
+);
+
+// Shared-phone recordings handled by the hourly deletion. Attribute: outcome
+// (deleted / failed = file still in the bucket, retried next hour).
+export const deviceAudioPurge = meter.createCounter(
+  'pp.field_device.audio_purge_total',
+  {
+    description:
+      'Voice recordings from shared phones deleted after 24 h, by outcome.',
   },
 );
 

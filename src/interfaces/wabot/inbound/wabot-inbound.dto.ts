@@ -75,9 +75,24 @@ export class NfmReplyDto {
   response_json!: string;
 }
 
+// The tapped row of an interactive list we sent. `id` is UNTRUSTED.
+export class ListReplyDto {
+  @IsString()
+  id!: string;
+
+  @IsOptional()
+  @IsString()
+  title?: string;
+}
+
 export class InteractiveDto {
   @IsString()
-  type!: string; // 'nfm_reply' is the only variant we handle
+  type!: string; // 'nfm_reply' or 'list_reply'
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ListReplyDto)
+  list_reply?: ListReplyDto;
 
   @IsOptional()
   @ValidateNested()

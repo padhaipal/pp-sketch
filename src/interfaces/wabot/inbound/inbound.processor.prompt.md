@@ -166,3 +166,7 @@ The trigger parse (4a) and mute check (4b) gate on
 `canUseTriggers(user.role)` (trigger-phrases.ts `TRIGGER_ROLES` =
 `field_device`, `education_official`), not `field_device` alone. Span
 attribute `pp.trigger.role`.
+
+## Shared phones (2026-12)
+
+Child commands (`Child Insha 6`, `Swap`, `New child`, a tapped list row) and who a message on a shared phone belongs to: steps 2, 3a, 4c, 4d and 8a. `device` stays the phone's account; `user` becomes the reader. See src/docs/field-devices.md.

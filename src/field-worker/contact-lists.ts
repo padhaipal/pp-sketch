@@ -1,5 +1,6 @@
 // TEMPORARY(field-worker): part of the temporary worker dashboard.
 // Remove when that feature is removed (pp-dashboard /field-worker).
+import { isPhoneless } from '../users/phoneless';
 import {
   FieldWorkerContact,
   STRUGGLING_STUDENT_TOTAL_MIN,
@@ -97,7 +98,8 @@ export function buildContacts(
         : s.minutes_total >= STRUGGLING_STUDENT_TOTAL_MIN && !s.recently_active
           ? 'struggling-students'
           : null;
-    if (!list) continue;
+    // A child who only reads on a shared phone has no number to call.
+    if (!list || isPhoneless(s.external_id)) continue;
     contacts.push({
       id: s.id,
       list,
