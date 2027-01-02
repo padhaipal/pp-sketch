@@ -91,8 +91,6 @@ describe('migrations — foreign keys onto users / media_metadata', () => {
     const columns = guarded.map((fk) => `${fk.table}.${fk.column}`).sort();
     expect(columns).toEqual(
       [
-        // TEMPORARY(field-worker): remove with the worker dashboard
-        'field_worker_records.worker_user_id',
         'letters.media_metadata_id',
         'literacy_lesson_states.passage_id',
         'literacy_lesson_states.user_id',

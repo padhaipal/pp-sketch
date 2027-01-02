@@ -15,8 +15,6 @@ import {
   TestResultGeoEntityEntity,
   TestRunEntity,
 } from '../../literacy/score/test-results.entity';
-// TEMPORARY(field-worker): remove with the worker dashboard
-import { FieldWorkerRecordEntity } from '../../field-worker/field-worker-record.entity';
 
 export const AppDataSource = new DataSource({
   type: 'postgres',
@@ -36,8 +34,6 @@ export const AppDataSource = new DataSource({
     TestResultStudentEntity,
     TestResultGeoEntityEntity,
     TestRunEntity,
-    // TEMPORARY(field-worker): remove with the worker dashboard
-    FieldWorkerRecordEntity,
   ],
   migrations: ['dist/interfaces/database/migrations/*.js'],
   synchronize: false,
