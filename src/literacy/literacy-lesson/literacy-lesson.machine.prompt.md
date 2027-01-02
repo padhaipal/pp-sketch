@@ -86,6 +86,18 @@ omitted / transposed word toward both this cap and the 10 % error budget
   wordIfFailed. The `…-last` guards also fire on a right answer that decides it
   (`aserLetterEndsOnCorrect`). No new stids: the loop's own `…-more` /
   `…-last` stids carry the feedback. Old snapshots rehydrate with undefined.
+- 2026-12, second chance for words: in `letter`, `image`, `letterImage` and
+  `letterNoImage`, after the right answers to the drill's own prompt and
+  before the wrong ones, an answer that markWord accepts for the lesson's
+  word is right → `complete`, stid `${word}-word-complete-correct-retry`, no
+  score change (a retry). In a sentence drill → `sentence`,
+  `sentence-word-sentence-correct-retrySentence`. Needs wordErrors >= 1 (the
+  word was shown and missed), so never in the ASER letter test.
+- 2026-12, letter image: two tries, not one. Order in `aserLetterImage`: the
+  first word itself → `${word}-word-complete-correct-retry`; a letter named
+  (or the letters read in one go, aser.ts namesJoinedImageLetters) → below;
+  `startedAfterPromptMs` < 3 s (recorded before the image could be seen) →
+  image again, no try used; first miss → image again; second miss → fail.
 - 2026-12, first-test letter image: input/context `aserLetterImage`
   ({ letters, wordIfPassed }, run 1's first word only). The FIRST word guard
   (empty-safe, before every checkAnswer guard): wordErrors 0 and the answer
